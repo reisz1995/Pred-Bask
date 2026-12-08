@@ -1,0 +1,671 @@
+'use client';
+
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  Camera,
+  Check,
+  Copy,
+  Download,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
+import type { BoxscoreVolume, NormalizedBasketballGame } from '@/lib/365scores/types';
+import type { SnapshotDocument, SnapshotPayload } from '@/lib/365scores/snapshot';
+
+interface BoxscoreInspectorProps {
+  game: NormalizedBasketballGame | null;
+  snapshot: SnapshotDocument | null;
+  rawPayload: unknown | null;
+  isLoading: boolean;
+  onRefreshGame: (gameId: number) => Promise<SnapshotDocument | null>;
+  onSendToAiParser: (raw: unknown) => void;
+}
+
+const VOLUME_STAT_ROWS: Array<{
+  key: keyof BoxscoreVolume;
+  label: string;
+  description: string;
+}> = [
+  { key: 'FGM', label: 'FGM', description: 'Arremessos de quadra convertidos' },
+  { key: 'FGA', label: 'FGA', description: 'Arremessos de quadra tentados' },
+  { key: '2PM', label: '2PM', description: 'Bolas de 2 pontos convertidas' },
+  { key: '2PA', label: '2PA', description: 'Bolas de 2 pontos tentadas' },
+  { key: '3PM', label: '3PM', description: 'Bolas de 3 pontos convertidas' },
+  { key: '3PA', label: '3PA', description: 'Bolas de 3 pontos tentadas' },
+  { key: 'FTM', label: 'FTM', description: 'Lances livres convertidos' },
+  { key: 'FTA', label: 'FTA', description: 'Lances livres tentados' },
+  { key: 'OREB', label: 'OREB', description: 'Rebotes ofensivos' },
+  { key: 'DREB', label: 'DREB', description: 'Rebotes defensivos' },
+  { key: 'REB', label: 'REB', description: 'Rebotes totais' },
+  { key: 'AST', label: 'AST', description: 'Assistências' },
+  { key: 'TO', label: 'TO', description: 'Turnovers (perdas de bola)' },
+  { key: 'STL', label: 'STL', description: 'Roubos de bola' },
+  { key: 'BLK', label: 'BLK', description: 'Tocos / bloqueios' },
+  { key: 'PF', label: 'PF', description: 'Faltas pessoais' },
+];
+
+export default function BoxscoreInspector({
+  game,
+  snapshot,
+  rawPayload,
+  isLoading,
+  onRefreshGame,
+  onSendToAiParser,
+}: BoxscoreInspectorProps) {
+  const [jsonMode, setJsonMode] = useState<'snapshot' | 'normalized' | 'raw'>(
+    'snapshot'
+  );
+  const [copied, setCopied] = useState(false);
+
+  // Multi-snapshot recorder state keyed by game_id
+  const [recordedSnapshots, setRecordedSnapshots] = useState<
+    Record<
+      number,
+      {
+        snapshot_1_inicio_q4?: SnapshotPayload;
+        snapshot_2_meio_q4?: SnapshotPayload;
+      }
+    >
+  >({});
+
+  if (isLoading) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-lg p-8 space-y-6">
+        <div className="h-6 w-64 bg-slate-100 rounded animate-pulse" />
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="h-32 bg-slate-100 rounded animate-pulse" />
+          <div className="h-32 bg-slate-100 rounded animate-pulse" />
+        </div>
+        <div className="h-64 bg-slate-100 rounded animate-pulse" />
+      </div>
+    );
+  }
+
+  if (!game) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-lg p-12 text-center max-w-xl mx-auto mt-8">
+        <h2 className="text-lg font-semibold text-slate-900">
+          Nenhuma partida selecionada
+        </h2>
+        <p className="mt-2 text-sm text-slate-600 leading-relaxed">
+          Selecione ou inspecione qualquer partida na aba Coletor Multi-Ligas
+          para visualizar as parciais Q1–Q4/OT, o boxscore de volume, a checagem
+          matemática de placar e gerar o JSON no seu formato de Snapshot.
+        </p>
+      </div>
+    );
+  }
+
+  const gameRec = recordedSnapshots[game.game_id] ?? {};
+
+  const composedSnapshotDoc = snapshot
+    ? gameRec.snapshot_1_inicio_q4 || gameRec.snapshot_2_meio_q4
+      ? {
+          metadados: snapshot.metadados,
+          ...(gameRec.snapshot_1_inicio_q4
+            ? { snapshot_1_inicio_q4: gameRec.snapshot_1_inicio_q4 }
+            : {}),
+          ...(gameRec.snapshot_2_meio_q4
+            ? { snapshot_2_meio_q4: gameRec.snapshot_2_meio_q4 }
+            : {}),
+        }
+      : snapshot
+    : null;
+
+  const jsonToDisplay =
+    jsonMode === 'snapshot'
+      ? JSON.stringify(
+          composedSnapshotDoc ?? {
+            info: 'Snapshot indisponível para esta partida.',
+          },
+          null,
+          2
+        )
+      : jsonMode === 'normalized'
+        ? JSON.stringify(game, null, 2)
+        : JSON.stringify(
+            rawPayload ?? {
+              info: 'Payload bruto indisponível para esta sessão.',
+            },
+            null,
+            2
+          );
+
+  const handleCaptureSnapshot1 = async () => {
+    const fresh = (await onRefreshGame(game.game_id)) ?? snapshot;
+    if (!fresh) return;
+    setRecordedSnapshots((prev) => ({
+      ...prev,
+      [game.game_id]: {
+        ...prev[game.game_id],
+        snapshot_1_inicio_q4: fresh.snapshot_atual,
+      },
+    }));
+    setJsonMode('snapshot');
+  };
+
+  const handleCaptureSnapshot2 = async () => {
+    const fresh = (await onRefreshGame(game.game_id)) ?? snapshot;
+    if (!fresh) return;
+    setRecordedSnapshots((prev) => ({
+      ...prev,
+      [game.game_id]: {
+        ...prev[game.game_id],
+        snapshot_2_meio_q4: fresh.snapshot_atual,
+      },
+    }));
+    setJsonMode('snapshot');
+  };
+
+  const handleResetSnapshots = () => {
+    setRecordedSnapshots((prev) => {
+      const next = { ...prev };
+      delete next[game.game_id];
+      return next;
+    });
+  };
+
+  const handleCopyJson = async () => {
+    try {
+      await navigator.clipboard.writeText(jsonToDisplay);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const handleDownloadJson = () => {
+    const blob = new Blob([jsonToDisplay], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `game_${game.game_id}_${jsonMode}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const fmtVal = (v: number | null | undefined) =>
+    v === null || v === undefined ? '—' : String(v);
+
+  return (
+    <div className="space-y-6">
+      {/* Match Header & Scoreboard */}
+      <section className="bg-white border border-slate-200 rounded-lg p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-100">
+          <div>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 font-medium">
+              <span>{game.competition_name}</span>
+              <span aria-hidden="true">·</span>
+              <span>{game.country}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">ID {game.game_id}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                Formato {game.period_format}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{game.status_label}</span>
+              {game.clock ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums text-slate-700">
+                    {game.clock}
+                  </span>
+                </>
+              ) : null}
+            </div>
+            <h2 className="mt-1.5 text-xl font-semibold text-slate-900 tracking-tight">
+              {game.home_team.name} vs {game.away_team.name}
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => onRefreshGame(game.game_id)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Atualizar Partida
+            </button>
+            {rawPayload ? (
+              <button
+                type="button"
+                onClick={() => onSendToAiParser(rawPayload)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-white bg-[#EA580C] rounded-md hover:bg-[#C2410C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Auditar no Parser IA
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Snapshot Recorder Strip */}
+        <div className="py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-600">
+            <span className="font-semibold text-slate-900">
+              Gravador de Snapshots Q4:
+            </span>{' '}
+            {gameRec.snapshot_1_inicio_q4 ? 'Snapshot 1 gravado' : 'Snapshot 1 pendente'}{' '}
+            ·{' '}
+            {gameRec.snapshot_2_meio_q4 ? 'Snapshot 2 gravado' : 'Snapshot 2 pendente'}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCaptureSnapshot1}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              Capturar Snapshot 1 (Início Q4)
+            </button>
+            <button
+              type="button"
+              onClick={handleCaptureSnapshot2}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              Capturar Snapshot 2 (Meio Q4)
+            </button>
+            {gameRec.snapshot_1_inicio_q4 || gameRec.snapshot_2_meio_q4 ? (
+              <button
+                type="button"
+                onClick={handleResetSnapshots}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Limpar
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Quarter Scores Table */}
+        <div className="mt-5 overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 text-xs text-slate-500 font-medium">
+                <th className="py-2 text-left font-medium">Equipe</th>
+                <th className="py-2 px-3 text-right font-mono">Q1</th>
+                <th className="py-2 px-3 text-right font-mono">Q2</th>
+                <th className="py-2 px-3 text-right font-mono">Q3</th>
+                <th className="py-2 px-3 text-right font-mono">Q4</th>
+                <th className="py-2 px-3 text-right font-mono">OT</th>
+                <th className="py-2 pl-4 text-right font-mono text-slate-900">
+                  Total
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              <tr className="h-11">
+                <td className="py-2 pr-4 font-medium text-slate-900">
+                  {game.home_team.name}{' '}
+                  <span className="text-xs font-normal text-slate-500">
+                    ({game.home_team.short_name} · Mandante)
+                  </span>
+                </td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                  {fmtVal(game.home_team.quarter_scores.Q1)}
+                </td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                  {fmtVal(game.home_team.quarter_scores.Q2)}
+                </td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                  {fmtVal(game.home_team.quarter_scores.Q3)}
+                </td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                  {fmtVal(game.home_team.quarter_scores.Q4)}
+                </td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
+                  {fmtVal(game.home_team.quarter_scores.OT)}
+                </td>
+                <td className="py-2 pl-4 text-right font-mono tabular-nums font-semibold text-base text-slate-900">
+                  {fmtVal(game.home_team.score)}
+                </td>
+              </tr>
+              <tr className="h-11">
+                <td className="py-2 pr-4 font-medium text-slate-900">
+                  {game.away_team.name}{' '}
+                  <span className="text-xs font-normal text-slate-500">
+                    ({game.away_team.short_name} · Visitante)
+                  </span>
+                </td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                  {fmtVal(game.away_team.quarter_scores.Q1)}
+                </td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                  {fmtVal(game.away_team.quarter_scores.Q2)}
+                </td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                  {fmtVal(game.away_team.quarter_scores.Q3)}
+                </td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                  {fmtVal(game.away_team.quarter_scores.Q4)}
+                </td>
+                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
+                  {fmtVal(game.away_team.quarter_scores.OT)}
+                </td>
+                <td className="py-2 pl-4 text-right font-mono tabular-nums font-semibold text-base text-slate-900">
+                  {fmtVal(game.away_team.score)}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Integrity Check & Market Odds Row */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section className="bg-white border border-slate-200 rounded-lg p-6">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Auditoria Matemática de Placar
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Fórmula: (2PM × 2) + (3PM × 3) + FTM = Pontos Reconstruídos
+              </p>
+            </div>
+            {game.score_mismatch ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#B91C1C]">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                score_mismatch: true
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#15803D]">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                score_mismatch: false
+              </span>
+            )}
+          </div>
+
+          <div className="mt-4 divide-y divide-slate-100 border-t border-slate-100 text-sm">
+            <div className="py-3 flex items-center justify-between gap-4">
+              <span className="text-slate-700 font-medium truncate">
+                {game.home_team.name}
+              </span>
+              <div className="flex items-center gap-4 font-mono tabular-nums text-xs">
+                <span className="text-slate-500">
+                  Oficial:{' '}
+                  <strong className="text-slate-900">
+                    {fmtVal(game.home_team.score)}
+                  </strong>
+                </span>
+                <span className="text-slate-500">
+                  Reconstruído:{' '}
+                  <strong
+                    className={
+                      game.home_team.score_mismatch
+                        ? 'text-[#B91C1C]'
+                        : 'text-[#15803D]'
+                    }
+                  >
+                    {fmtVal(game.home_team.reconstructed_points)}
+                  </strong>
+                </span>
+              </div>
+            </div>
+            <div className="py-3 flex items-center justify-between gap-4">
+              <span className="text-slate-700 font-medium truncate">
+                {game.away_team.name}
+              </span>
+              <div className="flex items-center gap-4 font-mono tabular-nums text-xs">
+                <span className="text-slate-500">
+                  Oficial:{' '}
+                  <strong className="text-slate-900">
+                    {fmtVal(game.away_team.score)}
+                  </strong>
+                </span>
+                <span className="text-slate-500">
+                  Reconstruído:{' '}
+                  <strong
+                    className={
+                      game.away_team.score_mismatch
+                        ? 'text-[#B91C1C]'
+                        : 'text-[#15803D]'
+                    }
+                  >
+                    {fmtVal(game.away_team.reconstructed_points)}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Market Odds */}
+        <section className="bg-white border border-slate-200 rounded-lg p-6">
+          {(() => {
+            const mainLine =
+              game.market_odds.linha_principal ?? game.market_odds.total_line;
+            const mainOver =
+              game.market_odds.odd_over ?? game.market_odds.over_odds;
+            const mainUnder =
+              game.market_odds.odd_under ?? game.market_odds.under_odds;
+            const bookmaker = game.market_odds.bookmaker;
+            const lastUpdate = game.market_odds.last_update;
+            const formattedUpdate = lastUpdate
+              ? new Date(lastUpdate).toLocaleTimeString('pt-BR', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : null;
+
+            return (
+              <>
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Mercado de Odds &amp; Totais
+                    </h3>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {bookmaker
+                        ? `Casa: ${bookmaker}${
+                            formattedUpdate
+                              ? ` · Atualizado às ${formattedUpdate}`
+                              : ''
+                          }`
+                        : snapshot?.snapshot_atual.mercado_odds.handicap_favorito
+                          ? `Spread: ${snapshot.snapshot_atual.mercado_odds.handicap_favorito}`
+                          : 'Linhas numéricas tipadas em float extraídas do mercado Totals'}
+                    </p>
+                  </div>
+                  <span className="font-mono tabular-nums text-sm font-semibold text-slate-900">
+                    {mainLine !== null
+                      ? `Total ${mainLine}`
+                      : 'Sem linha principal'}
+                  </span>
+                </div>
+
+                <div className="mt-4 border-t border-slate-100 pt-3">
+                  {mainLine === null && game.market_odds.alt_lines.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-3">
+                      Nenhuma linha Over/Under disponível para esta partida no momento.
+                    </p>
+                  ) : (
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="text-slate-500 border-b border-slate-100">
+                          <th className="py-1.5 text-left font-medium">Tipo</th>
+                          <th className="py-1.5 text-right font-mono">Linha</th>
+                          <th className="py-1.5 text-right font-mono">Over</th>
+                          <th className="py-1.5 text-right font-mono">Under</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                        {mainLine !== null ? (
+                          <tr className="h-9">
+                            <td className="font-sans font-medium text-slate-900">
+                              {bookmaker ? `Principal (${bookmaker})` : 'Principal'}
+                            </td>
+                            <td className="text-right font-semibold text-slate-900">
+                              {mainLine}
+                            </td>
+                            <td className="text-right text-slate-700">
+                              {mainOver ?? '—'}
+                            </td>
+                            <td className="text-right text-slate-700">
+                              {mainUnder ?? '—'}
+                            </td>
+                          </tr>
+                        ) : null}
+                        {game.market_odds.alt_lines.map((alt) => (
+                          <tr key={alt.line} className="h-9">
+                            <td className="font-sans text-slate-600">
+                              Alternativa
+                            </td>
+                            <td className="text-right text-slate-800">
+                              {alt.line}
+                            </td>
+                            <td className="text-right text-slate-600">
+                              {alt.over_odds ?? '—'}
+                            </td>
+                            <td className="text-right text-slate-600">
+                              {alt.under_odds ?? '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </>
+            );
+          })()}
+        </section>
+      </div>
+
+      {/* Boxscore Volume Table + JSON Inspector */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        <section className="xl:col-span-5 bg-white border border-slate-200 rounded-lg p-6">
+          <div className="pb-4 border-b border-slate-100">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Boxscore Volume Padronizado
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Contagens absolutas de volume extraídas do /web/game/.
+            </p>
+          </div>
+
+          <div className="mt-2 overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 text-xs text-slate-500">
+                  <th className="py-2.5 text-left font-medium">Métrica</th>
+                  <th className="py-2.5 text-left font-medium">Descrição</th>
+                  <th className="py-2.5 px-3 text-right font-mono font-medium">
+                    {game.home_team.short_name}
+                  </th>
+                  <th className="py-2.5 pl-3 text-right font-mono font-medium">
+                    {game.away_team.short_name}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {VOLUME_STAT_ROWS.map((row) => (
+                  <tr
+                    key={row.key}
+                    className="h-9 hover:bg-slate-50 transition-colors"
+                  >
+                    <td className="py-1.5 font-mono text-xs font-semibold text-slate-900">
+                      {row.key}
+                    </td>
+                    <td className="py-1.5 text-xs text-slate-600">
+                      {row.description}
+                    </td>
+                    <td className="py-1.5 px-3 text-right font-mono tabular-nums text-xs text-slate-900">
+                      {fmtVal(game.home_team.boxscore_volume[row.key])}
+                    </td>
+                    <td className="py-1.5 pl-3 text-right font-mono tabular-nums text-xs text-slate-900">
+                      {fmtVal(game.away_team.boxscore_volume[row.key])}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* JSON Inspector */}
+        <section className="xl:col-span-7 bg-white border border-slate-200 rounded-lg p-6 flex flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md">
+              <button
+                type="button"
+                onClick={() => setJsonMode('snapshot')}
+                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  jsonMode === 'snapshot'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                JSON Snapshot (Modelo)
+              </button>
+              <button
+                type="button"
+                onClick={() => setJsonMode('normalized')}
+                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  jsonMode === 'normalized'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                JSON Normalizado (NBA)
+              </button>
+              <button
+                type="button"
+                onClick={() => setJsonMode('raw')}
+                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  jsonMode === 'raw'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                JSON Bruto (365Scores)
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopyJson}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {copied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                    Copiado
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copiar
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadJson}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Baixar
+              </button>
+            </div>
+          </div>
+
+          <pre className="mt-4 flex-1 max-h-[680px] overflow-auto bg-[#0F172A] text-slate-100 p-4 rounded-md font-mono text-xs leading-relaxed">
+            {jsonToDisplay}
+          </pre>
+        </section>
+      </div>
+    </div>
+  );
+}

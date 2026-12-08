@@ -1,0 +1,259 @@
+import { GoogleGenAI, Type } from '@google/genai';
+import { NextRequest, NextResponse } from 'next/server';
+import {
+  PARSER_SYSTEM_INSTRUCTION,
+  SNAPSHOT_SYSTEM_INSTRUCTION,
+} from '@/lib/prompts/templates';
+
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+const volumeSchema = {
+  type: Type.OBJECT,
+  properties: {
+    FGM: { type: Type.INTEGER, nullable: true },
+    FGA: { type: Type.INTEGER, nullable: true },
+    '2PM': { type: Type.INTEGER, nullable: true },
+    '2PA': { type: Type.INTEGER, nullable: true },
+    '3PM': { type: Type.INTEGER, nullable: true },
+    '3PA': { type: Type.INTEGER, nullable: true },
+    FTM: { type: Type.INTEGER, nullable: true },
+    FTA: { type: Type.INTEGER, nullable: true },
+    OREB: { type: Type.INTEGER, nullable: true },
+    DREB: { type: Type.INTEGER, nullable: true },
+    REB: { type: Type.INTEGER, nullable: true },
+    AST: { type: Type.INTEGER, nullable: true },
+    TO: { type: Type.INTEGER, nullable: true },
+    STL: { type: Type.INTEGER, nullable: true },
+    BLK: { type: Type.INTEGER, nullable: true },
+    PF: { type: Type.INTEGER, nullable: true },
+  },
+  required: [
+    'FGM',
+    'FGA',
+    '2PM',
+    '2PA',
+    '3PM',
+    '3PA',
+    'FTM',
+    'FTA',
+    'OREB',
+    'DREB',
+    'REB',
+    'AST',
+    'TO',
+    'STL',
+    'BLK',
+    'PF',
+  ],
+};
+
+const quarterSchema = {
+  type: Type.OBJECT,
+  properties: {
+    Q1: { type: Type.INTEGER, nullable: true },
+    Q2: { type: Type.INTEGER, nullable: true },
+    Q3: { type: Type.INTEGER, nullable: true },
+    Q4: { type: Type.INTEGER, nullable: true },
+    OT: { type: Type.INTEGER, nullable: true },
+  },
+  required: ['Q1', 'Q2', 'Q3', 'Q4', 'OT'],
+};
+
+const teamSchema = {
+  type: Type.OBJECT,
+  properties: {
+    id: { type: Type.INTEGER, nullable: true },
+    name: { type: Type.STRING },
+    short_name: { type: Type.STRING },
+    score: { type: Type.INTEGER, nullable: true },
+    reconstructed_points: { type: Type.INTEGER, nullable: true },
+    quarter_scores: quarterSchema,
+    boxscore_volume: volumeSchema,
+  },
+  required: [
+    'id',
+    'name',
+    'short_name',
+    'score',
+    'reconstructed_points',
+    'quarter_scores',
+    'boxscore_volume',
+  ],
+};
+
+function findPercentageKeys(obj: unknown, path = ''): string[] {
+  const hits: string[] = [];
+  if (!obj || typeof obj !== 'object') return hits;
+  if (Array.isArray(obj)) {
+    obj.forEach((item, idx) => {
+      hits.push(...findPercentageKeys(item, `${path}[${idx}]`));
+    });
+    return hits;
+  }
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const full = path ? `${path}.${k}` : k;
+    const low = k.toLowerCase();
+    if (
+      low.includes('%') ||
+      low.includes('pct') ||
+      low.includes('percentage') ||
+      low.includes('aproveitamento') ||
+      low === 'efg' ||
+      low === 'ts'
+    ) {
+      hits.push(full);
+    }
+    hits.push(...findPercentageKeys(v, full));
+  }
+  return hits;
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      return NextResponse.json(
+        {
+          error:
+            'Chave GEMINI_API_KEY não configurada no servidor. Verifique as configurações de Secrets.',
+        },
+        { status: 500 }
+      );
+    }
+
+    const body = (await req.json()) as {
+      rawJson?: unknown;
+      format?: 'nba_volume' | 'snapshot_ptbr';
+    };
+    if (!body.rawJson) {
+      return NextResponse.json(
+        { error: 'Forneça o JSON bruto da partida no campo rawJson.' },
+        { status: 400 }
+      );
+    }
+
+    const format =
+      body.format === 'snapshot_ptbr' ? 'snapshot_ptbr' : 'nba_volume';
+
+    const jsonString =
+      typeof body.rawJson === 'string'
+        ? body.rawJson.trim()
+        : JSON.stringify(body.rawJson);
+
+    if (!jsonString) {
+      return NextResponse.json(
+        { error: 'O payload JSON está vazio.' },
+        { status: 400 }
+      );
+    }
+
+    try {
+      JSON.parse(jsonString);
+    } catch {
+      return NextResponse.json(
+        { error: 'O texto informado não é um JSON válido.' },
+        { status: 400 }
+      );
+    }
+
+    const startedAt = Date.now();
+
+    const response =
+      format === 'snapshot_ptbr'
+        ? await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: `Converta o seguinte JSON bruto do 365Scores para o formato Snapshot PT-BR exato (com chaves metadados e snapshot_atual usando os nomes reais dos times):\n\n${jsonString}`,
+            config: {
+              systemInstruction: SNAPSHOT_SYSTEM_INSTRUCTION,
+              responseMimeType: 'application/json',
+            },
+          })
+        : await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: `Normalize o seguinte JSON bruto do 365Scores para o formato universal NBA seguindo todas as regras:\n\n${jsonString}`,
+            config: {
+              systemInstruction: PARSER_SYSTEM_INSTRUCTION,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  game_id: { type: Type.INTEGER, nullable: true },
+                  competition: { type: Type.STRING },
+                  status: { type: Type.STRING },
+                  period_format: { type: Type.STRING },
+                  clock: { type: Type.STRING, nullable: true },
+                  home: teamSchema,
+                  away: teamSchema,
+                  integrity_warning: { type: Type.BOOLEAN },
+                  market_odds: {
+                    type: Type.OBJECT,
+                    properties: {
+                      total_line: { type: Type.NUMBER, nullable: true },
+                      alt_lines: {
+                        type: Type.ARRAY,
+                        items: {
+                          type: Type.OBJECT,
+                          properties: {
+                            line: { type: Type.NUMBER },
+                            over_odds: { type: Type.NUMBER, nullable: true },
+                            under_odds: { type: Type.NUMBER, nullable: true },
+                          },
+                          required: ['line'],
+                        },
+                      },
+                    },
+                    required: ['total_line', 'alt_lines'],
+                  },
+                },
+                required: [
+                  'game_id',
+                  'competition',
+                  'status',
+                  'period_format',
+                  'clock',
+                  'home',
+                  'away',
+                  'integrity_warning',
+                  'market_odds',
+                ],
+              },
+            },
+          });
+
+    const text = (response.text ?? '').trim();
+    if (!text) {
+      return NextResponse.json(
+        { error: 'O modelo retornou uma resposta vazia.' },
+        { status: 502 }
+      );
+    }
+
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const percentageKeys =
+      format === 'nba_volume' ? findPercentageKeys(parsed) : [];
+
+    return NextResponse.json({
+      parsed,
+      audit: {
+        model: 'gemini-4-hydrogen',
+        format,
+        latencyMs: Date.now() - startedAt,
+        percentageKeysFound: percentageKeys,
+        cleanVolumeOnly: percentageKeys.length === 0,
+      },
+    });
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'Erro ao executar Parser IA.';
+    return NextResponse.json(
+      { error: `Erro no Parser Universal (Gemini): ${message}` },
+      { status: 500 }
+    );
+  }
+}
