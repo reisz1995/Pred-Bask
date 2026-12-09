@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { SAMPLE_365_RAW_GAME } from '@/lib/prompts/templates';
+import { getApiAuthHeaders } from '@/lib/api-client-auth';
 
 interface UniversalParserViewProps {
   initialRawJson?: string;
@@ -48,7 +49,10 @@ export default function UniversalParserView({
     try {
       const res = await fetch('/api/parser', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getApiAuthHeaders(),
+        },
         body: JSON.stringify({ rawJson: rawInput, format }),
       });
 
@@ -202,18 +206,22 @@ export default function UniversalParserView({
               {audit ? (
                 <div className="flex items-center gap-2 text-xs text-slate-500 font-mono tabular-nums">
                   <span>{audit.latencyMs}ms</span>
-                  <span aria-hidden="true">·</span>
-                  <span
-                    className={
-                      audit.cleanVolumeOnly
-                        ? 'text-[#15803D] font-sans font-medium'
-                        : 'text-[#B91C1C] font-sans font-medium'
-                    }
-                  >
-                    {audit.cleanVolumeOnly
-                      ? 'Sem percentuais'
-                      : 'Percentual detectado'}
-                  </span>
+                  {audit.format !== 'snapshot_ptbr' ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={
+                          audit.cleanVolumeOnly
+                            ? 'text-[#15803D] font-sans font-medium'
+                            : 'text-[#B91C1C] font-sans font-medium'
+                        }
+                      >
+                        {audit.cleanVolumeOnly
+                          ? 'Sem percentuais'
+                          : 'Percentual detectado'}
+                      </span>
+                    </>
+                  ) : null}
                 </div>
               ) : null}
               {integrityWarning !== null ? (

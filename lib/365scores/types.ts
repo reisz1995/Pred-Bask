@@ -25,6 +25,9 @@ export interface BoxscoreVolume {
   PF: number | null;
 }
 
+export type IntegrityStatus = 'ok' | 'mismatch' | 'unverifiable';
+export type BoxscoreSource = 'team' | 'players' | 'none';
+
 export interface NormalizedTeamStats {
   id: number;
   name: string;
@@ -34,6 +37,13 @@ export interface NormalizedTeamStats {
   boxscore_volume: BoxscoreVolume;
   reconstructed_points: number | null;
   score_mismatch: boolean;
+  /** Onde o volume foi obtido (estatísticas do time ou soma dos jogadores). */
+  boxscore_source?: BoxscoreSource;
+  /** true quando o volume cobre todos os pontos oficiais do time. */
+  boxscore_complete?: boolean;
+  /** Soma de "Pontos" dos jogadores, quando disponível. */
+  player_points_sum?: number | null;
+  integrity_status?: IntegrityStatus;
 }
 
 export interface AltTotalLine {
@@ -69,11 +79,19 @@ export interface NormalizedBasketballGame {
   away_team: NormalizedTeamStats;
   score_mismatch: boolean;
   integrity_warning: boolean;
+  /** ok = auditado e batendo; mismatch = divergência real; unverifiable = dados insuficientes. */
+  integrity_status?: IntegrityStatus;
   integrity_details: {
     home_official: number | null;
     home_reconstructed: number | null;
     away_official: number | null;
     away_reconstructed: number | null;
+    home_boxscore_source?: BoxscoreSource;
+    away_boxscore_source?: BoxscoreSource;
+    home_boxscore_complete?: boolean;
+    away_boxscore_complete?: boolean;
+    home_player_points_sum?: number | null;
+    away_player_points_sum?: number | null;
   };
   market_odds: MarketOdds;
 }

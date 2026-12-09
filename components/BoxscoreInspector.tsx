@@ -13,15 +13,44 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { BoxscoreVolume, NormalizedBasketballGame } from '@/lib/365scores/types';
-import type { SnapshotDocument, SnapshotPayload } from '@/lib/365scores/snapshot';
+import type {
+  RecordedSnapshots,
+  SnapshotDocument,
+  SnapshotPayload,
+} from '@/lib/365scores/snapshot';
 
 interface BoxscoreInspectorProps {
   game: NormalizedBasketballGame | null;
   snapshot: SnapshotDocument | null;
   rawPayload: unknown | null;
   isLoading: boolean;
+  recorded: RecordedSnapshots;
   onRefreshGame: (gameId: number) => Promise<SnapshotDocument | null>;
+  onRecordSnapshot: (
+    gameId: number,
+    slot: 'snapshot_1_inicio_q4' | 'snapshot_2_meio_q4',
+    payload: SnapshotPayload
+  ) => void;
+  onResetSnapshots: (gameId: number) => void;
   onSendToAiParser: (raw: unknown) => void;
+}
+
+/** A gravação de snapshots só faz sentido durante o 4º quarto ao vivo. */
+function isFourthQuarterWindow(game: NormalizedBasketballGame): boolean {
+  if (game.status !== 'live') return false;
+  if (
+    game.home_team.quarter_scores.Q4 !== null ||
+    game.away_team.quarter_scores.Q4 !== null
+  ) {
+    return true;
+  }
+  const stage = (game.current_stage ?? '').toLowerCase();
+  return (
+    /q4/.test(stage) ||
+    /4\s*(º|o|°)?.? quarto/.test(stage) ||
+    /4th/.test(stage) ||
+    /quarto\s*4/.test(stage)
+  );
 }
 
 const VOLUME_STAT_ROWS: Array<{
@@ -52,24 +81,16 @@ export default function BoxscoreInspector({
   snapshot,
   rawPayload,
   isLoading,
+  recorded,
   onRefreshGame,
+  onRecordSnapshot,
+  onResetSnapshots,
   onSendToAiParser,
 }: BoxscoreInspectorProps) {
   const [jsonMode, setJsonMode] = useState<'snapshot' | 'normalized' | 'raw'>(
     'snapshot'
   );
   const [copied, setCopied] = useState(false);
-
-  // Multi-snapshot recorder state keyed by game_id
-  const [recordedSnapshots, setRecordedSnapshots] = useState<
-    Record<
-      number,
-      {
-        snapshot_1_inicio_q4?: SnapshotPayload;
-        snapshot_2_meio_q4?: SnapshotPayload;
-      }
-    >
-  >({});
 
   if (isLoading) {
     return (
@@ -99,7 +120,8 @@ export default function BoxscoreInspector({
     );
   }
 
-  const gameRec = recordedSnapshots[game.game_id] ?? {};
+  const gameRec = recorded;
+  const canRecordQ4 = isFourthQuarterWindow(game);
 
   const composedSnapshotDoc = snapshot
     ? gameRec.snapshot_1_inicio_q4 || gameRec.snapshot_2_meio_q4
@@ -134,38 +156,21 @@ export default function BoxscoreInspector({
             2
           );
 
-  const handleCaptureSnapshot1 = async () => {
+  const captureSnapshot = async (
+    slot: 'snapshot_1_inicio_q4' | 'snapshot_2_meio_q4'
+  ) => {
+    if (!canRecordQ4) return;
     const fresh = (await onRefreshGame(game.game_id)) ?? snapshot;
     if (!fresh) return;
-    setRecordedSnapshots((prev) => ({
-      ...prev,
-      [game.game_id]: {
-        ...prev[game.game_id],
-        snapshot_1_inicio_q4: fresh.snapshot_atual,
-      },
-    }));
+    onRecordSnapshot(game.game_id, slot, fresh.snapshot_atual);
     setJsonMode('snapshot');
   };
 
-  const handleCaptureSnapshot2 = async () => {
-    const fresh = (await onRefreshGame(game.game_id)) ?? snapshot;
-    if (!fresh) return;
-    setRecordedSnapshots((prev) => ({
-      ...prev,
-      [game.game_id]: {
-        ...prev[game.game_id],
-        snapshot_2_meio_q4: fresh.snapshot_atual,
-      },
-    }));
-    setJsonMode('snapshot');
-  };
+  const handleCaptureSnapshot1 = () => captureSnapshot('snapshot_1_inicio_q4');
+  const handleCaptureSnapshot2 = () => captureSnapshot('snapshot_2_meio_q4');
 
   const handleResetSnapshots = () => {
-    setRecordedSnapshots((prev) => {
-      const next = { ...prev };
-      delete next[game.game_id];
-      return next;
-    });
+    onResetSnapshots(game.game_id);
   };
 
   const handleCopyJson = async () => {
@@ -229,9 +234,12 @@ export default function BoxscoreInspector({
             <button
               type="button"
               onClick={() => onRefreshGame(game.game_id)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              disabled={isLoading}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`}
+              />
               Atualizar Partida
             </button>
             {rawPayload ? (
@@ -256,12 +264,23 @@ export default function BoxscoreInspector({
             {gameRec.snapshot_1_inicio_q4 ? 'Snapshot 1 gravado' : 'Snapshot 1 pendente'}{' '}
             ·{' '}
             {gameRec.snapshot_2_meio_q4 ? 'Snapshot 2 gravado' : 'Snapshot 2 pendente'}
+            {!canRecordQ4 ? (
+              <span className="ml-2 text-[#B45309]">
+                (disponível apenas no 4º quarto ao vivo)
+              </span>
+            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleCaptureSnapshot1}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              disabled={!canRecordQ4}
+              title={
+                canRecordQ4
+                  ? 'Grava o snapshot atual como início do Q4'
+                  : 'Disponível apenas durante o 4º quarto ao vivo'
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-slate-100"
             >
               <Camera className="w-3.5 h-3.5" />
               Capturar Snapshot 1 (Início Q4)
@@ -269,7 +288,13 @@ export default function BoxscoreInspector({
             <button
               type="button"
               onClick={handleCaptureSnapshot2}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              disabled={!canRecordQ4}
+              title={
+                canRecordQ4
+                  ? 'Grava o snapshot atual como meio do Q4'
+                  : 'Disponível apenas durante o 4º quarto ao vivo'
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-slate-100"
             >
               <Camera className="w-3.5 h-3.5" />
               Capturar Snapshot 2 (Meio Q4)

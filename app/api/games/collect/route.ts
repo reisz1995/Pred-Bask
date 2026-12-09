@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { fetchBasketballGameDetail, sleep } from '@/lib/365scores/collector';
+import {
+  extractPlayByPlayFeedUrl,
+  fetchBasketballGameDetail,
+  fetchPlayByPlay,
+  sleep,
+} from '@/lib/365scores/collector';
 import { normalizeGamePayload } from '@/lib/365scores/normalizer';
 import { buildSnapshotDocument } from '@/lib/365scores/snapshot';
 import type { NormalizedBasketballGame } from '@/lib/365scores/types';
@@ -8,6 +13,28 @@ import {
   prepareBatchOddsContext,
   type BatchGameHint,
 } from '@/lib/odds-api/client';
+import {
+  consumeRateLimit,
+  getClientKey,
+  isAuthorizedRequest,
+  pruneRateLimitBuckets,
+} from '@/lib/rate-limit';
+
+// Lotes de até 40 jogos + PBP podem passar do limite padrão da função.
+export const maxDuration = 300;
+
+/**
+ * Busca play-by-play apenas para jogos ao vivo. É o caso em que o snapshot
+ * de Q4 é relevante; jogos encerrados/agendados não precisam do custo extra.
+ */
+async function fetchLivePlayByPlay(
+  normalized: NormalizedBasketballGame,
+  raw: Record<string, unknown>
+): Promise<Record<string, unknown> | null> {
+  if (normalized.status !== 'live') return null;
+  const feedUrl = extractPlayByPlayFeedUrl(raw);
+  return feedUrl ? fetchPlayByPlay(feedUrl) : null;
+}
 
 function parseGamesMeta(raw: unknown, allowedIds: Set<number>): BatchGameHint[] {
   if (!Array.isArray(raw)) return [];
@@ -35,6 +62,31 @@ function parseGamesMeta(raw: unknown, allowedIds: Set<number>): BatchGameHint[] 
 
 export async function POST(req: NextRequest) {
   try {
+    if (!isAuthorizedRequest(req)) {
+      return NextResponse.json(
+        { error: 'Não autorizado. Envie o token da API.' },
+        { status: 401 }
+      );
+    }
+
+    pruneRateLimitBuckets();
+    const limit = consumeRateLimit(
+      `collect:${getClientKey(req)}`,
+      6,
+      60_000
+    );
+    if (!limit.allowed) {
+      return NextResponse.json(
+        {
+          error: `Limite de coletas em lote excedido. Tente novamente em ${limit.retryAfterSeconds}s.`,
+        },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(limit.retryAfterSeconds) },
+        }
+      );
+    }
+
     const body = (await req.json()) as {
       gameIds?: unknown;
       gamesMeta?: unknown;
@@ -73,108 +125,138 @@ export async function POST(req: NextRequest) {
 
     const encoder = new TextEncoder();
 
+    let cancelled = false;
+
     const stream = new ReadableStream({
       async start(controller) {
-        const sendEvent = (event: string, data: unknown) => {
-          const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-          controller.enqueue(encoder.encode(payload));
+        let closed = false;
+
+        const close = () => {
+          if (closed) return;
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // Stream já encerrado/abortado.
+          }
         };
 
-        // Fetch The Odds API v4 Totals once for the selected batch's leagues (never on discovery/inspect)
-        const batchOddsCtx = await prepareBatchOddsContext(gamesMeta);
-
-        const collected: NormalizedBasketballGame[] = [];
-        let errorCount = 0;
-
-        for (let i = 0; i < uniqueIds.length; i++) {
-          const gameId = uniqueIds[i];
-
-          sendEvent('progress', {
-            index: i + 1,
-            total: uniqueIds.length,
-            gameId,
-            status: 'fetching',
-          });
-
+        const sendEvent = (event: string, data: unknown) => {
+          if (closed || cancelled) return;
+          const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
           try {
-            const raw = await fetchBasketballGameDetail(gameId);
-            const normalized = normalizeGamePayload(raw);
-
-            const matchedTotals = findOddsForNormalizedGame(batchOddsCtx, {
-              competitionName: normalized.competition_name,
-              country: normalized.country,
-              homeName: normalized.home_team.name,
-              awayName: normalized.away_team.name,
-              startTime: normalized.start_time,
-            });
-
-            if (matchedTotals) {
-              normalized.market_odds = {
-                ...normalized.market_odds,
-                total_line: matchedTotals.linha_principal,
-                over_odds: matchedTotals.odd_over,
-                under_odds: matchedTotals.odd_under,
-                linha_principal: matchedTotals.linha_principal,
-                odd_over: matchedTotals.odd_over,
-                odd_under: matchedTotals.odd_under,
-                bookmaker: matchedTotals.bookmaker,
-                last_update: matchedTotals.last_update,
-              };
-            } else {
-              normalized.market_odds = {
-                ...normalized.market_odds,
-                linha_principal: null,
-                odd_over: null,
-                odd_under: null,
-                bookmaker: null,
-                last_update: null,
-              };
-            }
-
-            const snapshot = buildSnapshotDocument(normalized, raw);
-            collected.push(normalized);
-
-            sendEvent('progress', {
-              index: i + 1,
-              total: uniqueIds.length,
-              gameId,
-              status: 'done',
-              game: normalized,
-              snapshot,
-              raw,
-            });
-          } catch (err) {
-            errorCount++;
-            const msg =
-              err instanceof Error ? err.message : 'Erro ao coletar partida.';
-            sendEvent('progress', {
-              index: i + 1,
-              total: uniqueIds.length,
-              gameId,
-              status: 'error',
-              error: msg,
-            });
+            controller.enqueue(encoder.encode(payload));
+          } catch {
+            closed = true;
           }
+        };
 
-          if (i < uniqueIds.length - 1) {
-            await sleep(delayMs);
-          }
-        }
-
-        sendEvent('complete', {
-          collectedCount: collected.length,
-          errorCount,
-          delayMs,
-          oddsApi: {
-            enabled: batchOddsCtx.enabled,
-            sportKeysQueried: batchOddsCtx.sportKeysQueried,
-            creditsUsed: batchOddsCtx.creditsUsedThisBatch,
-            remainingCredits: batchOddsCtx.lastRemainingCredits,
-          },
-          games: collected,
+        req.signal.addEventListener('abort', () => {
+          cancelled = true;
+          close();
         });
 
-        controller.close();
+        try {
+          // Fetch The Odds API v4 Totals once for the selected batch's leagues (never on discovery/inspect)
+          const batchOddsCtx = await prepareBatchOddsContext(gamesMeta);
+
+          const collected: NormalizedBasketballGame[] = [];
+          let errorCount = 0;
+
+          for (let i = 0; i < uniqueIds.length; i++) {
+            if (cancelled) break;
+            const gameId = uniqueIds[i];
+
+            sendEvent('progress', {
+              index: i + 1,
+              total: uniqueIds.length,
+              gameId,
+              status: 'fetching',
+            });
+
+            try {
+              const raw = await fetchBasketballGameDetail(gameId);
+              const normalized = normalizeGamePayload(raw);
+
+              const matchedTotals = findOddsForNormalizedGame(batchOddsCtx, {
+                competitionName: normalized.competition_name,
+                country: normalized.country,
+                homeName: normalized.home_team.name,
+                awayName: normalized.away_team.name,
+                startTime: normalized.start_time,
+              });
+
+              if (matchedTotals) {
+                normalized.market_odds = {
+                  ...normalized.market_odds,
+                  total_line: matchedTotals.linha_principal,
+                  over_odds: matchedTotals.odd_over,
+                  under_odds: matchedTotals.odd_under,
+                  linha_principal: matchedTotals.linha_principal,
+                  odd_over: matchedTotals.odd_over,
+                  odd_under: matchedTotals.odd_under,
+                  bookmaker: matchedTotals.bookmaker,
+                  last_update: matchedTotals.last_update,
+                };
+              }
+
+              const pbpPayload = await fetchLivePlayByPlay(normalized, raw);
+              const snapshot = buildSnapshotDocument(normalized, raw, pbpPayload);
+              collected.push(normalized);
+
+              sendEvent('progress', {
+                index: i + 1,
+                total: uniqueIds.length,
+                gameId,
+                status: 'done',
+                game: normalized,
+                snapshot,
+                raw,
+              });
+            } catch (err) {
+              errorCount++;
+              const msg =
+                err instanceof Error ? err.message : 'Erro ao coletar partida.';
+              sendEvent('progress', {
+                index: i + 1,
+                total: uniqueIds.length,
+                gameId,
+                status: 'error',
+                error: msg,
+              });
+            }
+
+            if (i < uniqueIds.length - 1 && !cancelled) {
+              await sleep(delayMs);
+            }
+          }
+
+          if (!cancelled) {
+            sendEvent('complete', {
+              collectedCount: collected.length,
+              errorCount,
+              delayMs,
+              oddsApi: {
+                enabled: batchOddsCtx.enabled,
+                sportKeysQueried: batchOddsCtx.sportKeysQueried,
+                creditsUsed: batchOddsCtx.creditsUsedThisBatch,
+                remainingCredits: batchOddsCtx.lastRemainingCredits,
+              },
+              games: collected,
+            });
+          }
+        } catch (err) {
+          const message =
+            err instanceof Error
+              ? err.message
+              : 'Erro interno ao processar lote.';
+          sendEvent('error', { error: message });
+        } finally {
+          close();
+        }
+      },
+      cancel() {
+        cancelled = true;
       },
     });
 

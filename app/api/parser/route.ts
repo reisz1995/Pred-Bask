@@ -4,15 +4,34 @@ import {
   PARSER_SYSTEM_INSTRUCTION,
   SNAPSHOT_SYSTEM_INSTRUCTION,
 } from '@/lib/prompts/templates';
+import {
+  consumeRateLimit,
+  getClientKey,
+  isAuthorizedRequest,
+  pruneRateLimitBuckets,
+} from '@/lib/rate-limit';
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+// Modelo configurável para não quebrar caso o nome mude no provedor.
+const GEMINI_MODEL = process.env.GEMINI_MODEL ?? 'gemini-4-hydrogen';
+
+// Evita payloads gigantes estourando o contexto do modelo.
+const MAX_RAW_JSON_CHARS = 1_500_000;
+
+let aiClient: GoogleGenAI | null = null;
+
+function getAiClient(): GoogleGenAI {
+  if (!aiClient) {
+    aiClient = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return aiClient;
+}
 
 const volumeSchema = {
   type: Type.OBJECT,
@@ -117,6 +136,31 @@ function findPercentageKeys(obj: unknown, path = ''): string[] {
 
 export async function POST(req: NextRequest) {
   try {
+    if (!isAuthorizedRequest(req)) {
+      return NextResponse.json(
+        { error: 'Não autorizado. Envie o token da API.' },
+        { status: 401 }
+      );
+    }
+
+    pruneRateLimitBuckets();
+    const limit = consumeRateLimit(
+      `parser:${getClientKey(req)}`,
+      10,
+      60_000
+    );
+    if (!limit.allowed) {
+      return NextResponse.json(
+        {
+          error: `Limite de requisições excedido. Tente novamente em ${limit.retryAfterSeconds}s.`,
+        },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(limit.retryAfterSeconds) },
+        }
+      );
+    }
+
     if (!process.env.GEMINI_API_KEY) {
       return NextResponse.json(
         {
@@ -153,6 +197,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (jsonString.length > MAX_RAW_JSON_CHARS) {
+      return NextResponse.json(
+        {
+          error: `Payload muito grande (${jsonString.length} caracteres). Limite: ${MAX_RAW_JSON_CHARS}. Envie apenas a partida, não a lista inteira.`,
+        },
+        { status: 413 }
+      );
+    }
+
     try {
       JSON.parse(jsonString);
     } catch {
@@ -166,16 +219,16 @@ export async function POST(req: NextRequest) {
 
     const response =
       format === 'snapshot_ptbr'
-        ? await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+        ? await getAiClient().models.generateContent({
+            model: GEMINI_MODEL,
             contents: `Converta o seguinte JSON bruto do 365Scores para o formato Snapshot PT-BR exato (com chaves metadados e snapshot_atual usando os nomes reais dos times):\n\n${jsonString}`,
             config: {
               systemInstruction: SNAPSHOT_SYSTEM_INSTRUCTION,
               responseMimeType: 'application/json',
             },
           })
-        : await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+        : await getAiClient().models.generateContent({
+            model: GEMINI_MODEL,
             contents: `Normalize o seguinte JSON bruto do 365Scores para o formato universal NBA seguindo todas as regras:\n\n${jsonString}`,
             config: {
               systemInstruction: PARSER_SYSTEM_INSTRUCTION,
@@ -234,14 +287,44 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const parsed = JSON.parse(text) as Record<string, unknown>;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json(
+        {
+          error: 'O modelo retornou JSON malformado.',
+          rawText: text.slice(0, 2000),
+        },
+        { status: 502 }
+      );
+    }
+
+    if (format === 'snapshot_ptbr') {
+      const hasShape =
+        parsed.metadados &&
+        typeof parsed.metadados === 'object' &&
+        parsed.snapshot_atual &&
+        typeof parsed.snapshot_atual === 'object';
+      if (!hasShape) {
+        return NextResponse.json(
+          {
+            error:
+              'A resposta do modelo não contém metadados e snapshot_atual.',
+            rawText: text.slice(0, 2000),
+          },
+          { status: 502 }
+        );
+      }
+    }
+
     const percentageKeys =
       format === 'nba_volume' ? findPercentageKeys(parsed) : [];
 
     return NextResponse.json({
       parsed,
       audit: {
-        model: 'gemini-4-hydrogen',
+        model: GEMINI_MODEL,
         format,
         latencyMs: Date.now() - startedAt,
         percentageKeysFound: percentageKeys,
