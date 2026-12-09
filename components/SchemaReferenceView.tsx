@@ -5,6 +5,7 @@ import { Check, Copy } from 'lucide-react';
 import {
   COLLECTOR_ENDPOINT_SPEC,
   PARSER_SYSTEM_INSTRUCTION,
+  SNAPSHOT_SYSTEM_INSTRUCTION,
 } from '@/lib/prompts/templates';
 
 export default function SchemaReferenceView() {
@@ -132,16 +133,54 @@ export default function SchemaReferenceView() {
         </div>
       </section>
 
+      {/* Snapshot PT-BR systemInstruction */}
+      <section className="bg-white border border-slate-200 rounded-lg p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">
+              systemInstruction — Snapshot PT-BR (S2 Único)
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Contrato estrutural utilizado pelo modo Snapshot PT-BR da rota
+              /api/parser e pelo serializador do Coletor.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              handleCopy('snapshot_sysinst', SNAPSHOT_SYSTEM_INSTRUCTION)
+            }
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {copiedId === 'snapshot_sysinst' ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                Copiado
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                Copiar Prompt Snapshot
+              </>
+            )}
+          </button>
+        </div>
+
+        <pre className="mt-4 font-mono text-xs leading-relaxed text-slate-800 bg-slate-50 border border-slate-200 p-4 rounded-md whitespace-pre-wrap">
+          {SNAPSHOT_SYSTEM_INSTRUCTION}
+        </pre>
+      </section>
+
       {/* systemInstruction */}
       <section className="bg-white border border-slate-200 rounded-lg p-6">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100">
           <div>
             <h3 className="text-base font-semibold text-slate-900">
-              systemInstruction — Parser Universal de Basquete
+              systemInstruction — Parser Universal (Padrão NBA Volume)
             </h3>
             <p className="mt-1 text-xs text-slate-500">
               Instrução de sistema utilizada pela rota /api/parser para
-              normalizar qualquer JSON bruto do 365Scores.
+              normalizar qualquer JSON bruto do 365Scores em volume puro.
             </p>
           </div>
           <button

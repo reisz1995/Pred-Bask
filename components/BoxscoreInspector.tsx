@@ -13,11 +13,24 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { BoxscoreVolume, NormalizedBasketballGame } from '@/lib/365scores/types';
-import type {
-  RecordedSnapshots,
-  SnapshotDocument,
-  SnapshotPayload,
+import {
+  composeSnapshotDocument,
+  type RecordedSnapshots,
+  type SnapshotDocument,
+  type SnapshotPayload,
 } from '@/lib/365scores/snapshot';
+
+export interface PregameAnchorInputs {
+  linha_total_pregame: string;
+  spread_pregame: string;
+}
+
+export function parseOptionalAnchor(raw: string): number | undefined {
+  const cleaned = raw.trim().replace(',', '.');
+  if (!cleaned) return undefined;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : undefined;
+}
 
 interface BoxscoreInspectorProps {
   game: NormalizedBasketballGame | null;
@@ -25,6 +38,8 @@ interface BoxscoreInspectorProps {
   rawPayload: unknown | null;
   isLoading: boolean;
   recorded: RecordedSnapshots;
+  pregameAnchors: PregameAnchorInputs;
+  onChangePregameAnchors: (gameId: number, next: PregameAnchorInputs) => void;
   onRefreshGame: (gameId: number) => Promise<SnapshotDocument | null>;
   onRecordSnapshot: (
     gameId: number,
@@ -82,6 +97,8 @@ export default function BoxscoreInspector({
   rawPayload,
   isLoading,
   recorded,
+  pregameAnchors,
+  onChangePregameAnchors,
   onRefreshGame,
   onRecordSnapshot,
   onResetSnapshots,
@@ -124,17 +141,12 @@ export default function BoxscoreInspector({
   const canRecordQ4 = isFourthQuarterWindow(game);
 
   const composedSnapshotDoc = snapshot
-    ? gameRec.snapshot_1_inicio_q4 || gameRec.snapshot_2_meio_q4
-      ? {
-          metadados: snapshot.metadados,
-          ...(gameRec.snapshot_1_inicio_q4
-            ? { snapshot_1_inicio_q4: gameRec.snapshot_1_inicio_q4 }
-            : {}),
-          ...(gameRec.snapshot_2_meio_q4
-            ? { snapshot_2_meio_q4: gameRec.snapshot_2_meio_q4 }
-            : {}),
-        }
-      : snapshot
+    ? composeSnapshotDocument(snapshot, gameRec, {
+        linha_total_pregame: parseOptionalAnchor(
+          pregameAnchors.linha_total_pregame
+        ),
+        spread_pregame: parseOptionalAnchor(pregameAnchors.spread_pregame),
+      })
     : null;
 
   const jsonToDisplay =
@@ -162,7 +174,7 @@ export default function BoxscoreInspector({
     if (!canRecordQ4) return;
     const fresh = (await onRefreshGame(game.game_id)) ?? snapshot;
     if (!fresh) return;
-    onRecordSnapshot(game.game_id, slot, fresh.snapshot_atual);
+    onRecordSnapshot(game.game_id, slot, fresh.snapshot_2_meio_q4);
     setJsonMode('snapshot');
   };
 
@@ -497,8 +509,8 @@ export default function BoxscoreInspector({
                               ? ` · Atualizado às ${formattedUpdate}`
                               : ''
                           }`
-                        : snapshot?.snapshot_atual.mercado_odds.handicap_favorito
-                          ? `Spread: ${snapshot.snapshot_atual.mercado_odds.handicap_favorito}`
+                        : snapshot?.snapshot_2_meio_q4.mercado_odds.handicap_favorito
+                          ? `Spread: ${snapshot.snapshot_2_meio_q4.mercado_odds.handicap_favorito}`
                           : 'Linhas numéricas tipadas em float extraídas do mercado Totals'}
                     </p>
                   </div>
@@ -560,6 +572,80 @@ export default function BoxscoreInspector({
                       </tbody>
                     </table>
                   )}
+                </div>
+
+                {/* Optional Pre-Game Anchors */}
+                <div className="mt-4 pt-4 border-t border-slate-100">
+                  <div className="flex items-center justify-between gap-2 mb-2.5">
+                    <span className="text-xs font-semibold text-slate-800">
+                      Âncoras Pré-Jogo (Opcional)
+                    </span>
+                    {pregameAnchors.linha_total_pregame ||
+                    pregameAnchors.spread_pregame ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangePregameAnchors(game.game_id, {
+                            linha_total_pregame: '',
+                            spread_pregame: '',
+                          })
+                        }
+                        className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
+                      >
+                        Limpar âncoras
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-slate-400">
+                        Omitidas do JSON quando vazias
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor={`pregame-total-${game.game_id}`}
+                        className="block text-xs text-slate-600 mb-1"
+                      >
+                        Linha Total Pré-Jogo
+                      </label>
+                      <input
+                        id={`pregame-total-${game.game_id}`}
+                        type="number"
+                        step="0.5"
+                        value={pregameAnchors.linha_total_pregame}
+                        onChange={(e) =>
+                          onChangePregameAnchors(game.game_id, {
+                            ...pregameAnchors,
+                            linha_total_pregame: e.target.value,
+                          })
+                        }
+                        placeholder="Ex: 224.5"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`pregame-spread-${game.game_id}`}
+                        className="block text-xs text-slate-600 mb-1"
+                      >
+                        Spread Pré-Jogo
+                      </label>
+                      <input
+                        id={`pregame-spread-${game.game_id}`}
+                        type="number"
+                        step="0.5"
+                        value={pregameAnchors.spread_pregame}
+                        onChange={(e) =>
+                          onChangePregameAnchors(game.game_id, {
+                            ...pregameAnchors,
+                            spread_pregame: e.target.value,
+                          })
+                        }
+                        placeholder="Ex: -6.5"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
+                      />
+                    </div>
+                  </div>
                 </div>
               </>
             );

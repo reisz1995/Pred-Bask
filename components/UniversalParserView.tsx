@@ -201,7 +201,9 @@ export default function UniversalParserView({
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
             <div className="flex flex-wrap items-center gap-3">
               <h3 className="text-sm font-semibold text-slate-900">
-                Saída: Padrão Universal NBA
+                {format === 'snapshot_ptbr'
+                  ? 'Saída: Snapshot PT-BR (S2 Único)'
+                  : 'Saída: Padrão Universal NBA'}
               </h3>
               {audit ? (
                 <div className="flex items-center gap-2 text-xs text-slate-500 font-mono tabular-nums">

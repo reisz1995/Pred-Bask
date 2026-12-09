@@ -2,11 +2,19 @@ import type { NormalizedBasketballGame } from './types';
 
 export interface SnapshotMetadados {
   partida: string;
+  home: string;
+  away: string;
   data_hora: string;
   liga: string;
   competicao: string;
   duracao_real_quarto: number;
   ppg_padrao_liga: number;
+}
+
+export interface SnapshotAltLinha {
+  linha: number;
+  over: number;
+  under: number;
 }
 
 export interface SnapshotMercadoOdds {
@@ -17,19 +25,30 @@ export interface SnapshotMercadoOdds {
   last_update: string | null;
   spread_live: number | null;
   handicap_favorito: string | null;
-  linhas_alternativas_total: number[];
+  linhas_alternativas_total: SnapshotAltLinha[];
   linhas_4q_total?: number[];
 }
 
+export interface SnapshotQuarterPair {
+  home: number | null;
+  away: number | null;
+}
+
+export interface SnapshotPontosPorQuarto {
+  q1: SnapshotQuarterPair;
+  q2: SnapshotQuarterPair;
+  q3: SnapshotQuarterPair;
+  q4: SnapshotQuarterPair;
+  ot?: SnapshotQuarterPair;
+}
+
 export interface SnapshotPayload {
-  tempo_decorrido_q4_min: string;
-  tempo_restante_q4_min: string;
-  tempo_decorrido_min: string;
-  tempo_restante_min: string;
-  placar: Record<string, number | null>;
-  // Mantém null para quartos ainda não disputados, preservando o alinhamento.
-  pontos_por_quarto: Record<string, Array<number | null>>;
+  quarto: number;
+  tempo_restante_segundos: number;
   posse_de_bola?: string | null;
+  placar: Record<string, number | null>;
+  pontos_por_quarto: SnapshotPontosPorQuarto;
+  parcial_q4: Record<string, number | null>;
   mercado_odds: SnapshotMercadoOdds;
   estatisticas_boxscore: {
     fg: Record<string, string>;
@@ -40,23 +59,25 @@ export interface SnapshotPayload {
     rebotes_ofensivos: Record<string, number | null>;
     assistencias: Record<string, number | null>;
     turnovers: Record<string, number | null>;
-    roubadas: Record<string, number | null>;
-    tocos: Record<string, number | null>;
-    faltas_pessoais: Record<string, number | null>;
+    steals: Record<string, number | null>;
+    blocks: Record<string, number | null>;
+    personal_fouls: Record<string, number | null>;
+    bonus?: Record<string, boolean>;
   };
   estatisticas_quarto_4?: {
-    gols_de_campo: Record<string, string>;
-    arremessos_2pts: Record<string, string>;
-    arremessos_3pts: Record<string, string>;
-    lances_livres: Record<string, string>;
+    fg: Record<string, string>;
+    '2pt': Record<string, string>;
+    '3fg': Record<string, string>;
+    ft: Record<string, string>;
     rebotes: Record<string, number>;
     rebotes_ofensivos: Record<string, number>;
     rebotes_defensivos: Record<string, number>;
     assistencias: Record<string, number>;
-    roubadas: Record<string, number>;
-    tocos: Record<string, number>;
+    steals: Record<string, number>;
+    blocks: Record<string, number>;
     turnovers: Record<string, number>;
-    faltas: Record<string, number>;
+    personal_fouls: Record<string, number>;
+    team_fouls_q4?: Record<string, number>;
     tempos_limite: Record<string, number>;
   };
   contexto_adicional?: {
@@ -67,9 +88,18 @@ export interface SnapshotPayload {
   };
 }
 
+export interface PregameAnchors {
+  linha_total_pregame?: number;
+  spread_pregame?: number;
+}
+
 export interface SnapshotDocument {
   metadados: SnapshotMetadados;
-  snapshot_atual: SnapshotPayload;
+  linha_total_pregame?: number;
+  spread_pregame?: number;
+  snapshot_1_inicio_q4?: SnapshotPayload;
+  snapshot_2_meio_q4: SnapshotPayload;
+  season_context?: Record<string, unknown>;
 }
 
 /** Capturas manuais feitas durante o 4º quarto. */
@@ -135,35 +165,59 @@ function inferLeagueCode(competitionName: string): string {
   return clean || competitionName;
 }
 
+/** Média de pontos por equipe (PPG por time) conforme a liga. */
 function inferLeaguePpg(competitionName: string): number {
   const low = competitionName.toLowerCase();
-  if (low.includes('wnba')) return 164;
-  if (low.includes('nba') && !low.includes('wnba')) return 224;
-  if (low.includes('g league') || low.includes('g-league')) return 226;
-  if (low.includes('euroleague')) return 164;
-  if (low.includes('nbb')) return 160;
-  if (low.includes('cba')) return 208;
-  if (low.includes('ncaa')) return 146;
-  return 160;
+  if (low.includes('wnba')) return 82;
+  if (low.includes('g league') || low.includes('g-league')) return 113;
+  if (low.includes('nba')) return 112;
+  if (low.includes('euroleague') || low.includes('euroliga')) return 82;
+  if (low.includes('nbb')) return 80;
+  if (low.includes('cba')) return 104;
+  if (low.includes('ncaa')) return 73;
+  return 80;
 }
 
-function formatDecimalMinutes(totalSeconds: number): string {
-  // Campos se chamam *_min e duracao_real_quarto é minuto decimal.
-  // Retorna minutos decimais (ex.: 15.78), não "15.47" (que parecia MM:SS).
-  const clamped = Math.max(0, Math.round(totalSeconds));
-  return (clamped / 60).toFixed(2);
+function parseClockSeconds(clock: string | null, fallbackSec: number): number {
+  if (!clock) return fallbackSec;
+  const trimmed = clock.trim();
+  const mmss = trimmed.match(/^(\d+):(\d{2})(?:\.\d+)?$/);
+  if (mmss) {
+    return Math.max(0, parseInt(mmss[1], 10) * 60 + parseInt(mmss[2], 10));
+  }
+  const decSec = trimmed.match(/^(\d+\.\d+)$/);
+  if (decSec) {
+    return Math.max(0, Math.round(parseFloat(decSec[1])));
+  }
+  return fallbackSec;
 }
 
 function computeClockMetrics(
   normalized: NormalizedBasketballGame,
   quarterDurationMin: number
-) {
+): { quarto: number; tempo_restante_segundos: number } {
   const qSec = quarterDurationMin * 60;
-  const totalSec = qSec * 4;
-
   const hs = normalized.home_team.quarter_scores;
+  const hasOtScore =
+    normalized.home_team.quarter_scores.OT !== null ||
+    normalized.away_team.quarter_scores.OT !== null;
+
+  if (normalized.status === 'scheduled') {
+    return {
+      quarto: 1,
+      tempo_restante_segundos: qSec,
+    };
+  }
+
+  if (normalized.status === 'finished') {
+    return {
+      quarto: hasOtScore ? 5 : 4,
+      tempo_restante_segundos: 0,
+    };
+  }
+
   const completedQuarters =
-    normalized.status === 'finished'
+    hs.OT !== null
       ? 4
       : hs.Q4 !== null
         ? 3
@@ -173,54 +227,79 @@ function computeClockMetrics(
             ? 1
             : 0;
 
-  let qRemainingSec = normalized.status === 'finished' ? 0 : qSec;
-  if (normalized.clock) {
-    const m = normalized.clock.trim().match(/^(\d+):(\d{2})$/);
-    if (m) {
-      qRemainingSec = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
-    }
-  }
-
-  let currentQuarterIndex = completedQuarters + 1;
+  let quarto = completedQuarters + 1;
   const stageLow = (normalized.current_stage ?? '').toLowerCase();
-  if (stageLow.includes('1') || stageLow.includes('q1')) currentQuarterIndex = 1;
-  else if (stageLow.includes('2') || stageLow.includes('q2')) currentQuarterIndex = 2;
-  else if (stageLow.includes('3') || stageLow.includes('q3')) currentQuarterIndex = 3;
-  else if (stageLow.includes('4') || stageLow.includes('q4')) currentQuarterIndex = 4;
-
-  if (normalized.status === 'scheduled') {
+  const otMatch = stageLow.match(/(\d+)\s*(?:ot|prorrog|overtime)/);
+  if (otMatch) {
+    quarto = 4 + Math.max(1, parseInt(otMatch[1], 10));
+  } else if (
+    stageLow.includes('ot') ||
+    stageLow.includes('prorrog') ||
+    stageLow.includes('overtime') ||
+    stageLow.includes('extra') ||
+    hasOtScore
+  ) {
+    quarto = 5;
+  } else if (stageLow.includes('intervalo') || stageLow.includes('halftime')) {
     return {
-      tempo_decorrido_q4_min: '0.00',
-      tempo_restante_q4_min: `${quarterDurationMin}.00`,
-      tempo_decorrido_min: '0.00',
-      tempo_restante_min: `${quarterDurationMin * 4}.00`,
+      quarto: 2,
+      tempo_restante_segundos: 0,
     };
+  } else if (stageLow.includes('1') || stageLow.includes('q1')) {
+    quarto = 1;
+  } else if (stageLow.includes('2') || stageLow.includes('q2')) {
+    quarto = 2;
+  } else if (stageLow.includes('3') || stageLow.includes('q3')) {
+    quarto = 3;
+  } else if (stageLow.includes('4') || stageLow.includes('q4')) {
+    quarto = 4;
   }
 
-  if (normalized.status === 'finished') {
-    return {
-      tempo_decorrido_q4_min: `${quarterDurationMin}.00`,
-      tempo_restante_q4_min: '0.00',
-      tempo_decorrido_min: `${quarterDurationMin * 4}.00`,
-      tempo_restante_min: '0.00',
-    };
-  }
-
-  const elapsedSecTotal =
-    (Math.max(1, currentQuarterIndex) - 1) * qSec +
-    Math.max(0, qSec - qRemainingSec);
-  const remainingSecTotal = Math.max(0, totalSec - elapsedSecTotal);
-
-  const inQ4 = currentQuarterIndex >= 4;
-  const q4Elapsed = inQ4 ? Math.max(0, qSec - qRemainingSec) : 0;
-  const q4Remaining = inQ4 ? qRemainingSec : qSec;
+  const defaultRemaining = quarto >= 5 ? 5 * 60 : qSec;
+  const tempo_restante_segundos = parseClockSeconds(
+    normalized.clock,
+    defaultRemaining
+  );
 
   return {
-    tempo_decorrido_q4_min: formatDecimalMinutes(q4Elapsed),
-    tempo_restante_q4_min: formatDecimalMinutes(q4Remaining),
-    tempo_decorrido_min: formatDecimalMinutes(elapsedSecTotal),
-    tempo_restante_min: formatDecimalMinutes(remainingSecTotal),
+    quarto,
+    tempo_restante_segundos,
   };
+}
+
+function formatSpreadNumber(val: number): string {
+  const rounded = Math.round(val * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}
+
+function buildHandicapFavorito(
+  homeName: string,
+  awayName: string,
+  homeSpread: number | null
+): string | null {
+  if (homeSpread === null || !Number.isFinite(homeSpread) || homeSpread === 0) {
+    return null;
+  }
+  const favTeam = homeSpread < 0 ? homeName : awayName;
+  const absVal = formatSpreadNumber(Math.abs(homeSpread));
+  return `${favTeam} -${absVal}`;
+}
+
+function extractSignedNumber(text: string): number | null {
+  const m = text.match(/([+-]?\d+(?:[.,]\d+)?)/);
+  if (!m) return null;
+  const parsed = parseFloat(m[1].replace(',', '.'));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function matchesTeamLabel(text: string, fullName: string, shortName: string): boolean {
+  const low = text.toLowerCase();
+  const fullLow = fullName.toLowerCase().trim();
+  const shortLow = shortName.toLowerCase().trim();
+  if (fullLow.length >= 3 && low.includes(fullLow)) return true;
+  if (shortLow.length >= 2 && low.includes(shortLow)) return true;
+  const tokens = fullLow.split(/\s+/).filter((t) => t.length >= 4);
+  return tokens.some((t) => low.includes(t));
 }
 
 function extractSpreadAnd4Q(
@@ -234,32 +313,93 @@ function extractSpreadAnd4Q(
 } {
   const rawGame = asObj(rawPayload?.game) ?? asObj(rawPayload);
   let spread_live: number | null = null;
-  let handicap_favorito: string | null = null;
   const q4Lines = new Set<number>();
   let probabilidade_vitoria: Record<string, string> | undefined;
 
   if (!rawGame) {
-    return { spread_live, handicap_favorito, linhas_4q_total: [] };
+    return { spread_live: null, handicap_favorito: null, linhas_4q_total: [] };
   }
 
-  const bestOdds = asArr(rawGame.bestOdds);
-  for (const item of bestOdds) {
+  const homeName = normalized.home_team.name;
+  const awayName = normalized.away_team.name;
+  const homeShort = normalized.home_team.short_name;
+  const awayShort = normalized.away_team.short_name;
+
+  const marketContainers = [
+    ...asArr(rawGame.bestOdds),
+    ...asArr(rawGame.liveOdds),
+    ...asArr(rawGame.mainOdds),
+    ...asArr(rawGame.odds),
+    ...asArr(rawGame.allOdds),
+  ];
+
+  const marketLines: RawObj[] = [];
+  for (const item of marketContainers) {
     const obj = asObj(item);
     if (!obj) continue;
+    const nested = asArr(obj.lines ?? obj.markets);
+    if (nested.length > 0) {
+      for (const sub of nested) {
+        const subObj = asObj(sub);
+        if (subObj) marketLines.push(subObj);
+      }
+    } else {
+      marketLines.push(obj);
+    }
+  }
+
+  for (const obj of marketLines) {
     const lt = asObj(obj.lineType);
-    const ltName = String(lt?.name ?? obj.lineTypeName ?? '').toLowerCase();
+    const ltName = String(lt?.name ?? obj.lineTypeName ?? obj.name ?? '').toLowerCase();
     const ltId = Number(obj.lineTypeId ?? lt?.id ?? 0);
 
-    if (ltName.includes('spread') || ltName.includes('handicap') || ltId === 35) {
-      const internalVal = toNum(obj.internalOptionValue ?? obj.internalOption);
-      if (internalVal !== null && spread_live === null) {
-        spread_live = internalVal;
-        const favTeam =
-          internalVal < 0
-            ? normalized.home_team.name
-            : normalized.away_team.name;
-        const absSpread = -Math.abs(internalVal);
-        handicap_favorito = `${favTeam} ${absSpread}`;
+    const isQuarterOrProp =
+      ltName.includes('quarto') ||
+      ltName.includes('quarter') ||
+      ltName.includes('1q') ||
+      ltName.includes('2q') ||
+      ltName.includes('3q') ||
+      ltName.includes('4q') ||
+      ltName.includes('jogador') ||
+      ltName.includes('player');
+
+    if (
+      spread_live === null &&
+      !isQuarterOrProp &&
+      (ltName.includes('spread') || ltName.includes('handicap') || ltId === 35)
+    ) {
+      const options = asArr(obj.options);
+      let homeSpreadFromOpt: number | null = null;
+      let awaySpreadFromOpt: number | null = null;
+
+      for (const optRaw of options) {
+        const opt = asObj(optRaw);
+        if (!opt) continue;
+        const optNum = Number(opt.num);
+        const optName = String(opt.name ?? opt.shortName ?? '');
+        const optVal =
+          toNum(opt.lead ?? opt.handicap ?? opt.line) ??
+          extractSignedNumber(optName);
+
+        if (optVal === null) continue;
+        if (optNum === 1 || matchesTeamLabel(optName, homeName, homeShort)) {
+          homeSpreadFromOpt = optVal;
+        } else if (optNum === 2 || matchesTeamLabel(optName, awayName, awayShort)) {
+          awaySpreadFromOpt = optVal;
+        }
+      }
+
+      if (homeSpreadFromOpt !== null) {
+        spread_live = homeSpreadFromOpt;
+      } else if (awaySpreadFromOpt !== null) {
+        spread_live = awaySpreadFromOpt === 0 ? 0 : -awaySpreadFromOpt;
+      } else {
+        const internalVal = toNum(
+          obj.internalOptionValue ?? obj.internalOption ?? obj.line ?? obj.handicap
+        );
+        if (internalVal !== null) {
+          spread_live = internalVal;
+        }
       }
     }
 
@@ -267,18 +407,27 @@ function extractSpreadAnd4Q(
       (ltName.includes('4') || ltName.includes('q4') || ltName.includes('quarto')) &&
       ltName.includes('total')
     ) {
-      const val = toNum(obj.internalOptionValue ?? obj.internalOption);
+      const val = toNum(obj.internalOptionValue ?? obj.internalOption ?? obj.line);
       if (val !== null) q4Lines.add(val);
     }
   }
 
-  if (handicap_favorito === null && typeof rawGame.spread === 'string' && rawGame.spread.trim()) {
-    handicap_favorito = rawGame.spread.trim();
-    const m = rawGame.spread.match(/([+-]?\d+(?:[.,]\d+)?)/);
-    if (m) {
-      spread_live = parseFloat(m[1].replace(',', '.'));
+  if (spread_live === null && typeof rawGame.spread === 'string' && rawGame.spread.trim()) {
+    const rawStr = rawGame.spread.trim();
+    const num = extractSignedNumber(rawStr);
+    if (num !== null) {
+      const isAwayMentioned = matchesTeamLabel(rawStr, awayName, awayShort);
+      const isHomeMentioned = matchesTeamLabel(rawStr, homeName, homeShort);
+      if (isAwayMentioned && !isHomeMentioned) {
+        // String nomeia o visitante (ex.: "Heat -3.5" -> home é +3.5)
+        spread_live = num === 0 ? 0 : -num;
+      } else {
+        spread_live = num;
+      }
     }
   }
+
+  const handicap_favorito = buildHandicapFavorito(homeName, awayName, spread_live);
 
   // Extract win probability if promotedPredictions has moneyline / winner votes
   const preds = asObj(rawGame.promotedPredictions);
@@ -291,8 +440,8 @@ function extractSpreadAnd4Q(
       const v1 = toNum(asObj(votes[1])?.percentage ?? asObj(votes[1])?.votePercentage);
       if (v0 !== null && v1 !== null) {
         probabilidade_vitoria = {
-          [normalized.home_team.name]: `${Math.round(v0)}%`,
-          [normalized.away_team.name]: `${Math.round(v1)}%`,
+          [homeName]: `${Math.round(v0)}%`,
+          [awayName]: `${Math.round(v1)}%`,
         };
       }
     }
@@ -306,11 +455,41 @@ function extractSpreadAnd4Q(
   };
 }
 
+function extractFeedBonus(
+  normalized: NormalizedBasketballGame,
+  rawPayload?: Record<string, unknown> | null
+): Record<string, boolean> | undefined {
+  const rawGame = asObj(rawPayload?.game) ?? asObj(rawPayload);
+  if (!rawGame) return undefined;
+
+  const homeComp = asObj(rawGame.homeCompetitor);
+  const awayComp = asObj(rawGame.awayCompetitor);
+  const readBonus = (comp: RawObj | null): boolean | null => {
+    if (!comp) return null;
+    if (typeof comp.bonus === 'boolean') return comp.bonus;
+    if (typeof comp.inBonus === 'boolean') return comp.inBonus;
+    if (typeof comp.isInBonus === 'boolean') return comp.isInBonus;
+    if (typeof comp.hasBonus === 'boolean') return comp.hasBonus;
+    return null;
+  };
+
+  const homeBonus = readBonus(homeComp);
+  const awayBonus = readBonus(awayComp);
+  if (homeBonus !== null && awayBonus !== null) {
+    return {
+      [normalized.home_team.name]: homeBonus,
+      [normalized.away_team.name]: awayBonus,
+    };
+  }
+  return undefined;
+}
+
 function analyzePlayByPlay(
   normalized: NormalizedBasketballGame,
   pbpPayload: Record<string, unknown> | null
 ): {
   posse_de_bola?: string | null;
+  bonus_q4?: Record<string, boolean>;
   estatisticas_quarto_4?: SnapshotPayload['estatisticas_quarto_4'];
   contexto_adicional?: SnapshotPayload['contexto_adicional'];
 } {
@@ -412,7 +591,6 @@ function analyzePlayByPlay(
           t.ast++;
         }
         if (comment.includes('roubo') || typeName === 'steal') {
-          // Steal belongs to opponent if attached to turnover
           const otherSide = side === 'home' ? 'away' : 'home';
           if (typeName === 'turnover') {
             q4[otherSide].stl++;
@@ -445,7 +623,7 @@ function analyzePlayByPlay(
       : awayName
     : null;
 
-  // Recent scoring run (last 10 scoring plays)
+  // Recent scoring run
   const scoringMsgs = messages.filter((m) => {
     const tn = String(asObj(m)?.TypeName ?? '').toLowerCase();
     return tn.includes('made');
@@ -471,21 +649,29 @@ function analyzePlayByPlay(
   if (maxHomeLead > 0) maior_vantagem[homeName] = maxHomeLeadMeta;
   if (maxAwayLead > 0) maior_vantagem[awayName] = maxAwayLeadMeta;
 
-  const estatisticas_quarto_4 = hasQ4Events
+  const bonusThreshold = normalized.competition_name.toLowerCase().includes('ncaa') ? 7 : 5;
+  const bonus_q4 = hasQ4Events
     ? {
-        gols_de_campo: {
+        [homeName]: q4.away.pf >= bonusThreshold,
+        [awayName]: q4.home.pf >= bonusThreshold,
+      }
+    : undefined;
+
+  const estatisticas_quarto_4: SnapshotPayload['estatisticas_quarto_4'] = hasQ4Events
+    ? {
+        fg: {
           [homeName]: formatPct(q4.home.fgm, q4.home.fga),
           [awayName]: formatPct(q4.away.fgm, q4.away.fga),
         },
-        arremessos_2pts: {
+        '2pt': {
           [homeName]: formatPct(q4.home.p2m, q4.home.p2a),
           [awayName]: formatPct(q4.away.p2m, q4.away.p2a),
         },
-        arremessos_3pts: {
+        '3fg': {
           [homeName]: formatPct(q4.home.p3m, q4.home.p3a),
           [awayName]: formatPct(q4.away.p3m, q4.away.p3a),
         },
-        lances_livres: {
+        ft: {
           [homeName]: formatPct(q4.home.ftm, q4.home.fta),
           [awayName]: formatPct(q4.away.ftm, q4.away.fta),
         },
@@ -505,11 +691,11 @@ function analyzePlayByPlay(
           [homeName]: q4.home.ast,
           [awayName]: q4.away.ast,
         },
-        roubadas: {
+        steals: {
           [homeName]: q4.home.stl,
           [awayName]: q4.away.stl,
         },
-        tocos: {
+        blocks: {
           [homeName]: q4.home.blk,
           [awayName]: q4.away.blk,
         },
@@ -517,7 +703,11 @@ function analyzePlayByPlay(
           [homeName]: q4.home.to,
           [awayName]: q4.away.to,
         },
-        faltas: {
+        personal_fouls: {
+          [homeName]: q4.home.pf,
+          [awayName]: q4.away.pf,
+        },
+        team_fouls_q4: {
           [homeName]: q4.home.pf,
           [awayName]: q4.away.pf,
         },
@@ -530,6 +720,7 @@ function analyzePlayByPlay(
 
   return {
     posse_de_bola,
+    bonus_q4,
     estatisticas_quarto_4,
     contexto_adicional: {
       corrida_ativa,
@@ -550,6 +741,8 @@ export function buildSnapshotDocument(
 
   const metadados: SnapshotMetadados = {
     partida: `${home.name} vs ${away.name}`,
+    home: home.name,
+    away: away.name,
     data_hora: formatDateTimeBR(normalized.start_time),
     liga: inferLeagueCode(normalized.competition_name),
     competicao: normalized.competition_name,
@@ -558,32 +751,66 @@ export function buildSnapshotDocument(
   };
 
   const clockMetrics = computeClockMetrics(normalized, qDuration);
-  // Não filtrar nulls: filtrar desloca Q2 para a posição de Q1.
-  const homeQuarters: Array<number | null> = [
-    home.quarter_scores.Q1,
-    home.quarter_scores.Q2,
-    home.quarter_scores.Q3,
-    home.quarter_scores.Q4,
-    home.quarter_scores.OT,
-  ];
+  const hasOt =
+    home.quarter_scores.OT !== null || away.quarter_scores.OT !== null;
 
-  const awayQuarters: Array<number | null> = [
-    away.quarter_scores.Q1,
-    away.quarter_scores.Q2,
-    away.quarter_scores.Q3,
-    away.quarter_scores.Q4,
-    away.quarter_scores.OT,
-  ];
+  const pontos_por_quarto: SnapshotPontosPorQuarto = {
+    q1: { home: home.quarter_scores.Q1, away: away.quarter_scores.Q1 },
+    q2: { home: home.quarter_scores.Q2, away: away.quarter_scores.Q2 },
+    q3: { home: home.quarter_scores.Q3, away: away.quarter_scores.Q3 },
+    q4: { home: home.quarter_scores.Q4, away: away.quarter_scores.Q4 },
+    ...(hasOt
+      ? {
+          ot: {
+            home: home.quarter_scores.OT,
+            away: away.quarter_scores.OT,
+          },
+        }
+      : {}),
+  };
+
+  const q4Home = home.quarter_scores.Q4;
+  const q4Away = away.quarter_scores.Q4;
+  const q4Total =
+    q4Home !== null || q4Away !== null ? (q4Home ?? 0) + (q4Away ?? 0) : null;
+
+  const parcial_q4: Record<string, number | null> = {
+    [home.name]: q4Home,
+    [away.name]: q4Away,
+    total: q4Total,
+    total_q4: q4Total,
+  };
 
   const spreadAnd4Q = extractSpreadAnd4Q(normalized, rawPayload);
   const pbpInsights = analyzePlayByPlay(normalized, pbpPayload ?? null);
+  const feedBonus = extractFeedBonus(normalized, rawPayload);
+  const resolvedBonus = feedBonus ?? pbpInsights.bonus_q4;
 
-  const altLines = [
-    ...(normalized.market_odds.total_line !== null
-      ? [normalized.market_odds.total_line]
-      : []),
-    ...normalized.market_odds.alt_lines.map((a) => a.line),
-  ].sort((a, b) => a - b);
+  const mainTotalLine =
+    normalized.market_odds.linha_principal ?? normalized.market_odds.total_line;
+
+  const seenAltLines = new Set<number>();
+  const linhas_alternativas_total: SnapshotAltLinha[] = [];
+  for (const alt of normalized.market_odds.alt_lines) {
+    if (
+      typeof alt.line === 'number' &&
+      Number.isFinite(alt.line) &&
+      alt.line !== mainTotalLine &&
+      !seenAltLines.has(alt.line) &&
+      typeof alt.over_odds === 'number' &&
+      Number.isFinite(alt.over_odds) &&
+      typeof alt.under_odds === 'number' &&
+      Number.isFinite(alt.under_odds)
+    ) {
+      seenAltLines.add(alt.line);
+      linhas_alternativas_total.push({
+        linha: alt.line,
+        over: alt.over_odds,
+        under: alt.under_odds,
+      });
+    }
+  }
+  linhas_alternativas_total.sort((a, b) => a.linha - b.linha);
 
   const hb = home.boxscore_volume;
   const ab = away.boxscore_volume;
@@ -601,23 +828,21 @@ export function buildSnapshotDocument(
         }
       : undefined;
 
-  const snapshot_atual: SnapshotPayload = {
-    ...clockMetrics,
+  const snapshot_2_meio_q4: SnapshotPayload = {
+    quarto: clockMetrics.quarto,
+    tempo_restante_segundos: clockMetrics.tempo_restante_segundos,
+    ...(pbpInsights.posse_de_bola !== undefined
+      ? { posse_de_bola: pbpInsights.posse_de_bola }
+      : {}),
     placar: {
       [home.name]: home.score,
       [away.name]: away.score,
       total_acumulado: totalAcumulado,
     },
-    pontos_por_quarto: {
-      [home.name]: homeQuarters,
-      [away.name]: awayQuarters,
-    },
-    ...(pbpInsights.posse_de_bola !== undefined
-      ? { posse_de_bola: pbpInsights.posse_de_bola }
-      : {}),
+    pontos_por_quarto,
+    parcial_q4,
     mercado_odds: {
-      linha_total_principal:
-        normalized.market_odds.linha_principal ?? normalized.market_odds.total_line,
+      linha_total_principal: mainTotalLine,
       odd_over_principal:
         normalized.market_odds.odd_over ?? normalized.market_odds.over_odds,
       odd_under_principal:
@@ -626,7 +851,7 @@ export function buildSnapshotDocument(
       last_update: normalized.market_odds.last_update ?? null,
       spread_live: spreadAnd4Q.spread_live,
       handicap_favorito: spreadAnd4Q.handicap_favorito,
-      linhas_alternativas_total: Array.from(new Set(altLines)),
+      linhas_alternativas_total,
       ...(spreadAnd4Q.linhas_4q_total.length > 0
         ? { linhas_4q_total: spreadAnd4Q.linhas_4q_total }
         : {}),
@@ -664,18 +889,19 @@ export function buildSnapshotDocument(
         [home.name]: hb.TO,
         [away.name]: ab.TO,
       },
-      roubadas: {
+      steals: {
         [home.name]: hb.STL,
         [away.name]: ab.STL,
       },
-      tocos: {
+      blocks: {
         [home.name]: hb.BLK,
         [away.name]: ab.BLK,
       },
-      faltas_pessoais: {
+      personal_fouls: {
         [home.name]: hb.PF,
         [away.name]: ab.PF,
       },
+      ...(resolvedBonus ? { bonus: resolvedBonus } : {}),
     },
     ...(pbpInsights.estatisticas_quarto_4
       ? { estatisticas_quarto_4: pbpInsights.estatisticas_quarto_4 }
@@ -685,6 +911,45 @@ export function buildSnapshotDocument(
 
   return {
     metadados,
-    snapshot_atual,
+    snapshot_2_meio_q4,
+  };
+}
+
+/**
+ * Compõe o documento final de Snapshot de uma partida única com âncoras pré-jogo
+ * opcionais (omitidas quando vazias) e eventuais capturas manuais do Q4.
+ */
+export function composeSnapshotDocument(
+  base: SnapshotDocument,
+  recorded?: RecordedSnapshots,
+  anchors?: PregameAnchors
+): SnapshotDocument {
+  const linhaPregame =
+    anchors?.linha_total_pregame !== undefined &&
+    Number.isFinite(anchors.linha_total_pregame)
+      ? anchors.linha_total_pregame
+      : base.linha_total_pregame;
+
+  const spreadPregame =
+    anchors?.spread_pregame !== undefined &&
+    Number.isFinite(anchors.spread_pregame)
+      ? anchors.spread_pregame
+      : base.spread_pregame;
+
+  return {
+    metadados: base.metadados,
+    ...(linhaPregame !== undefined && Number.isFinite(linhaPregame)
+      ? { linha_total_pregame: linhaPregame }
+      : {}),
+    ...(spreadPregame !== undefined && Number.isFinite(spreadPregame)
+      ? { spread_pregame: spreadPregame }
+      : {}),
+    ...(recorded?.snapshot_1_inicio_q4
+      ? { snapshot_1_inicio_q4: recorded.snapshot_1_inicio_q4 }
+      : base.snapshot_1_inicio_q4
+        ? { snapshot_1_inicio_q4: base.snapshot_1_inicio_q4 }
+        : {}),
+    snapshot_2_meio_q4: recorded?.snapshot_2_meio_q4 ?? base.snapshot_2_meio_q4,
+    ...(base.season_context ? { season_context: base.season_context } : {}),
   };
 }

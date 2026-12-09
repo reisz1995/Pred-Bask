@@ -221,7 +221,7 @@ export async function POST(req: NextRequest) {
       format === 'snapshot_ptbr'
         ? await getAiClient().models.generateContent({
             model: GEMINI_MODEL,
-            contents: `Converta o seguinte JSON bruto do 365Scores para o formato Snapshot PT-BR exato (com chaves metadados e snapshot_atual usando os nomes reais dos times):\n\n${jsonString}`,
+            contents: `Converta o seguinte payload bruto para o formato Snapshot PT-BR exato (com chaves metadados e snapshot_2_meio_q4 usando os nomes reais dos times, relógio inteiro e season_context apenas se informado na fonte):\n\n${jsonString}`,
             config: {
               systemInstruction: SNAPSHOT_SYSTEM_INSTRUCTION,
               responseMimeType: 'application/json',
@@ -304,13 +304,13 @@ export async function POST(req: NextRequest) {
       const hasShape =
         parsed.metadados &&
         typeof parsed.metadados === 'object' &&
-        parsed.snapshot_atual &&
-        typeof parsed.snapshot_atual === 'object';
+        parsed.snapshot_2_meio_q4 &&
+        typeof parsed.snapshot_2_meio_q4 === 'object';
       if (!hasShape) {
         return NextResponse.json(
           {
             error:
-              'A resposta do modelo não contém metadados e snapshot_atual.',
+              'A resposta do modelo não contém metadados e snapshot_2_meio_q4.',
             rawText: text.slice(0, 2000),
           },
           { status: 502 }

@@ -15,34 +15,49 @@ Receba o JSON bruto de /web/games/ ou /web/game/ de qualquer liga de basquete do
 4. Checagem Matemática de Placar: Calcule reconstructed_points = (2PM * 2) + (3PM * 3) + FTM (ou ((FGM - 3PM) * 2) + (3PM * 3) + FTM). Se reconstructed_points divergir do score oficial do placar, defina "integrity_warning": true; caso contrário, false.
 5. Odds e Linhas de Totais: Extraia do objeto odds a linha principal de Over/Under (total_line) e as linhas alternativas (alt_lines) disponíveis, garantindo que todos os números estejam tipados como number (float/int) e nunca como string.`;
 
-export const SNAPSHOT_SYSTEM_INSTRUCTION = `Você é um parser e normalizador universal de basquete para JSONs da API do 365Scores (webws.365scores.com).
+export const SNAPSHOT_SYSTEM_INSTRUCTION = `Você é um parser e normalizador universal de basquete para JSONs da API do 365Scores (webws.365scores.com) e textos de boxscore, alinhado ao motor de Snapshot 2 Único.
 
 ### Tarefa
-Converta o JSON bruto da partida em um JSON estritamente estruturado no modelo Snapshot PT-BR, sem texto fora do bloco JSON:
+Converta o payload bruto da partida em um JSON único estritamente estruturado no modelo Snapshot PT-BR, sem colchetes externos [ ... ] e sem texto fora do bloco JSON:
 {
   "metadados": {
     "partida": "<Mandante> vs <Visitante>",
+    "home": "<Mandante>",
+    "away": "<Visitante>",
     "data_hora": "DD/MM — HH:MM",
     "liga": "<Sigla/Nome curto da liga>",
     "competicao": "<Nome completo da competição>",
     "duracao_real_quarto": 10 ou 12,
     "ppg_padrao_liga": number
   },
-  "snapshot_atual": {
-    "tempo_decorrido_q4_min": "0.00",
-    "tempo_restante_q4_min": "10.00",
-    "tempo_decorrido_min": "30.00",
-    "tempo_restante_min": "10.00",
-    "placar": { "<Mandante>": number, "<Visitante>": number, "total_acumulado": number },
-    "pontos_por_quarto": { "<Mandante>": [number|null], "<Visitante>": [number|null] },
+  "snapshot_2_meio_q4": {
+    "quarto": integer,
+    "tempo_restante_segundos": integer,
+    "posse_de_bola": "<Mandante>" | "<Visitante>" | null,
+    "placar": { "<Mandante>": number | null, "<Visitante>": number | null, "total_acumulado": number | null },
+    "pontos_por_quarto": {
+      "q1": { "home": number | null, "away": number | null },
+      "q2": { "home": number | null, "away": number | null },
+      "q3": { "home": number | null, "away": number | null },
+      "q4": { "home": number | null, "away": number | null }
+    },
+    "parcial_q4": {
+      "<Mandante>": number | null,
+      "<Visitante>": number | null,
+      "total": number | null,
+      "total_q4": number | null
+    },
     "mercado_odds": {
       "linha_total_principal": number | null,
       "odd_over_principal": number | null,
       "odd_under_principal": number | null,
+      "bookmaker": string | null,
+      "last_update": string | null,
       "spread_live": number | null,
       "handicap_favorito": string | null,
-      "linhas_alternativas_total": number[],
-      "linhas_4q_total": number[]
+      "linhas_alternativas_total": [
+        { "linha": number, "over": number, "under": number }
+      ]
     },
     "estatisticas_boxscore": {
       "fg": { "<Mandante>": "made/att (pct%)", "<Visitante>": "made/att (pct%)" },
@@ -53,13 +68,24 @@ Converta o JSON bruto da partida em um JSON estritamente estruturado no modelo S
       "rebotes_ofensivos": { "<Mandante>": number | null, "<Visitante>": number | null },
       "assistencias": { "<Mandante>": number | null, "<Visitante>": number | null },
       "turnovers": { "<Mandante>": number | null, "<Visitante>": number | null },
-      "roubadas": { "<Mandante>": number | null, "<Visitante>": number | null },
-      "tocos": { "<Mandante>": number | null, "<Visitante>": number | null },
-      "faltas_pessoais": { "<Mandante>": number | null, "<Visitante>": number | null }
+      "steals": { "<Mandante>": number | null, "<Visitante>": number | null },
+      "blocks": { "<Mandante>": number | null, "<Visitante>": number | null },
+      "personal_fouls": { "<Mandante>": number | null, "<Visitante>": number | null }
     }
   }
 }
-Use os nomes reais das equipes como chaves dentro de placar, pontos_por_quarto e estatisticas_boxscore. Garanta que valores numéricos (odds, linhas, contagens, pontos) sejam numbers e não strings. Em pontos_por_quarto, use null para quartos ainda não disputados. Em estatisticas_boxscore, use "—" quando a estatística não estiver disponível (não invente 0/0).`;
+
+### Regras Obrigatórias
+1. Alinhamento home/away: Preencha metadados.home e metadados.away exatamente na mesma ordem de metadados.partida ("<home> vs <away>") e pontos_por_quarto.q1..q4 ({ home, away }). Use os nomes reais das equipes dentro de placar, parcial_q4, estatisticas_boxscore e estatisticas_quarto_4. Inclua "ot" em pontos_por_quarto apenas se houver prorrogação.
+2. Relógio em inteiro: Emita apenas "quarto" (inteiro 1 a 4, ou 5+ em OT) e "tempo_restante_segundos" (inteiro em segundos restantes no quarto atual; 0 se encerrado). Nunca emita campos tempo_decorrido_* ou strings MM:SS.
+3. PPG por equipe: metadados.ppg_padrao_liga deve representar a média por equipe (ex.: 112 NBA, 82 WNBA/EuroLeague, 80 NBB/FIBA), nunca a soma combinada dos dois times.
+4. Odds e Handicap: Em linhas_alternativas_total, emita [] caso não existam alternativas distintas com odds numéricas completas de Over e Under; quando existirem, emita objetos { "linha": number, "over": number, "under": number }. Garanta handicap_favorito sempre com o nome exato do time favorito seguido do sinal negativo (ex.: "Boston Celtics -7.5") coerente com spread_live (perspectiva do mandante).
+5. Campos opcionais de contexto:
+   - Inclua "linha_total_pregame" e/ou "spread_pregame" na raiz apenas se a fonte informar explicitamente âncoras pré-jogo; caso contrário, omita essas chaves.
+   - Inclua "bonus": { "<Mandante>": boolean, "<Visitante>": boolean } em estatisticas_boxscore quando disponível na fonte ou derivável das faltas do Q4.
+   - Inclua "estatisticas_quarto_4" (com chaves fg, 2pt, 3fg, ft, rebotes, rebotes_ofensivos, rebotes_defensivos, assistencias, steals, blocks, turnovers, personal_fouls, team_fouls_q4, tempos_limite) quando houver dados do 4º quarto.
+   - Inclua "season_context" na raiz APENAS quando o texto/JSON de entrada informar explicitamente médias ou estatísticas da temporada; nunca invente ou estime médias sintéticas.
+6. Em estatisticas_boxscore, use "—" quando fg/3fg/ft não estiverem disponíveis (não invente 0/0) e tipagem number | null para contagens.`;
 
 export const COLLECTOR_ENDPOINT_SPEC = {
   current:

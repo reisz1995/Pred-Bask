@@ -24,12 +24,16 @@ import type {
   DiscoveredGameSummary,
   NormalizedBasketballGame,
 } from '@/lib/365scores/types';
-import type {
-  RecordedSnapshots,
-  SnapshotDocument,
+import {
+  composeSnapshotDocument,
+  type RecordedSnapshots,
+  type SnapshotDocument,
 } from '@/lib/365scores/snapshot';
 import { getApiAuthHeaders } from '@/lib/api-client-auth';
-import BoxscoreInspector from './BoxscoreInspector';
+import BoxscoreInspector, {
+  parseOptionalAnchor,
+  type PregameAnchorInputs,
+} from './BoxscoreInspector';
 import SchemaReferenceView from './SchemaReferenceView';
 import UniversalParserView from './UniversalParserView';
 
@@ -112,7 +116,13 @@ export default function CourtPipeWorkspace() {
   const [recordedSnapshotsMap, setRecordedSnapshotsMap] = useState<
     Record<number, RecordedSnapshots>
   >({});
+  const [pregameAnchorsMap, setPregameAnchorsMap] = useState<
+    Record<number, PregameAnchorInputs>
+  >({});
   const [rawMap, setRawMap] = useState<Record<number, unknown>>({});
+  const [lastCollectedGameId, setLastCollectedGameId] = useState<number | null>(
+    null
+  );
   const [isCollecting, setIsCollecting] = useState<boolean>(false);
   const [collectProgress, setCollectProgress] = useState<{
     index: number;
@@ -127,6 +137,7 @@ export default function CourtPipeWorkspace() {
   } | null>(null);
   const [selectionNotice, setSelectionNotice] = useState<string | null>(null);
   const [copiedBatch, setCopiedBatch] = useState<boolean>(false);
+  const [copiedRowGameId, setCopiedRowGameId] = useState<number | null>(null);
 
   // Inspector & Parser handoff
   const [inspectedGameId, setInspectedGameId] = useState<number | null>(null);
@@ -432,6 +443,7 @@ export default function CourtPipeWorkspace() {
                   ...prev,
                   [normalizedGame.game_id]: payload.snapshot!,
                 }));
+                setLastCollectedGameId(normalizedGame.game_id);
               }
               if (payload.raw) {
                 setRawMap((prev) => ({
@@ -503,6 +515,7 @@ export default function CourtPipeWorkspace() {
           ...prev,
           [gameId]: data.snapshot!,
         }));
+        setLastCollectedGameId(gameId);
       }
       if (data.raw) {
         setRawMap((prev) => ({
@@ -546,54 +559,118 @@ export default function CourtPipeWorkspace() {
     });
   };
 
-  const buildExportPayload = () => {
-    const entries = Object.entries(snapshotMap);
-    if (entries.length === 0) return collectedList;
-
-    return entries.map(([id, snap]) => {
-      const rec = recordedSnapshotsMap[Number(id)];
-      if (!rec || (!rec.snapshot_1_inicio_q4 && !rec.snapshot_2_meio_q4)) {
-        return snap;
-      }
-      // Mesmo formato composto exibido no inspetor, agora incluído no lote.
-      return {
-        metadados: snap.metadados,
-        ...(rec.snapshot_1_inicio_q4
-          ? { snapshot_1_inicio_q4: rec.snapshot_1_inicio_q4 }
-          : {}),
-        ...(rec.snapshot_2_meio_q4
-          ? { snapshot_2_meio_q4: rec.snapshot_2_meio_q4 }
-          : {}),
-      };
-    });
+  const handleChangePregameAnchors = (
+    gameId: number,
+    next: PregameAnchorInputs
+  ) => {
+    setPregameAnchorsMap((prev) => ({
+      ...prev,
+      [gameId]: next,
+    }));
   };
 
-  const handleExportBatchJson = () => {
-    const payload = buildExportPayload();
-    if (payload.length === 0) return;
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `predbask_snapshots_${new Date()
-      .toISOString()
-      .slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  const buildComposedSnapshotById = useCallback(
+    (gameId: number): SnapshotDocument | null => {
+      const snap = snapshotMap[gameId];
+      if (!snap) return null;
+      const rec = recordedSnapshotsMap[gameId];
+      const anchors = pregameAnchorsMap[gameId];
+      return composeSnapshotDocument(snap, rec, {
+        linha_total_pregame: parseOptionalAnchor(
+          anchors?.linha_total_pregame ?? ''
+        ),
+        spread_pregame: parseOptionalAnchor(anchors?.spread_pregame ?? ''),
+      });
+    },
+    [snapshotMap, recordedSnapshotsMap, pregameAnchorsMap]
+  );
 
-  const handleCopyBatchJson = async () => {
-    const payload = buildExportPayload();
-    if (payload.length === 0) return;
+  const collectedSnapshotIds = useMemo(
+    () =>
+      Object.keys(snapshotMap)
+        .map((k) => Number(k))
+        .filter((id) => Number.isFinite(id)),
+    [snapshotMap]
+  );
+
+  const singleCopyTargetId = useMemo(() => {
+    if (inspectedGameId && snapshotMap[inspectedGameId]) {
+      return inspectedGameId;
+    }
+    if (lastCollectedGameId && snapshotMap[lastCollectedGameId]) {
+      return lastCollectedGameId;
+    }
+    if (collectedSnapshotIds.length > 0) {
+      return collectedSnapshotIds[collectedSnapshotIds.length - 1];
+    }
+    return null;
+  }, [inspectedGameId, lastCollectedGameId, snapshotMap, collectedSnapshotIds]);
+
+  const handleCopySingleSnapshot = async (gameId: number) => {
+    const doc = buildComposedSnapshotById(gameId);
+    if (!doc) return;
     try {
-      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      await navigator.clipboard.writeText(JSON.stringify(doc, null, 2));
+      setCopiedRowGameId(gameId);
+      setTimeout(() => {
+        setCopiedRowGameId((curr) => (curr === gameId ? null : curr));
+      }, 1800);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleCopyToolbarSingleJson = async () => {
+    if (singleCopyTargetId === null) return;
+    const doc = buildComposedSnapshotById(singleCopyTargetId);
+    if (!doc) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(doc, null, 2));
       setCopiedBatch(true);
       setTimeout(() => setCopiedBatch(false), 1800);
     } catch {
       // Ignore
     }
+  };
+
+  const handleExportBatchJson = () => {
+    if (collectedSnapshotIds.length === 0) return;
+
+    let exportObj: unknown;
+    let fileName: string;
+
+    if (collectedSnapshotIds.length === 1) {
+      const onlyId = collectedSnapshotIds[0];
+      const doc = buildComposedSnapshotById(onlyId);
+      if (!doc) return;
+      exportObj = doc;
+      fileName = `predbask_snapshot_${onlyId}.json`;
+    } else {
+      const partidas: Record<string, SnapshotDocument> = {};
+      for (const id of collectedSnapshotIds) {
+        const doc = buildComposedSnapshotById(id);
+        if (doc) {
+          partidas[String(id)] = doc;
+        }
+      }
+      exportObj = {
+        total_partidas: Object.keys(partidas).length,
+        partidas,
+      };
+      fileName = `predbask_backup_lote_${new Date()
+        .toISOString()
+        .slice(0, 10)}.json`;
+    }
+
+    const blob = new Blob([JSON.stringify(exportObj, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const renderStatusText = (g: DiscoveredGameSummary) => {
@@ -1124,32 +1201,60 @@ export default function CourtPipeWorkspace() {
                             : 'Coletar Lote (Top 15)'}
                       </button>
 
-                      {collectedList.length > 0 ? (
+                      {collectedSnapshotIds.length > 0 ? (
                         <>
-                          <button
-                            type="button"
-                            onClick={handleCopyBatchJson}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            {copiedBatch ? (
-                              <>
-                                <Check className="w-3.5 h-3.5 text-[#15803D]" />
-                                Copiado
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3.5 h-3.5" />
-                                Copiar JSON
-                              </>
-                            )}
-                          </button>
+                          {(() => {
+                            const targetGame =
+                              singleCopyTargetId !== null
+                                ? collectedMap[singleCopyTargetId]
+                                : undefined;
+                            const targetLabel =
+                              collectedSnapshotIds.length > 1 && targetGame
+                                ? `${targetGame.home_team.short_name} vs ${targetGame.away_team.short_name}`
+                                : null;
+                            return (
+                              <button
+                                type="button"
+                                onClick={handleCopyToolbarSingleJson}
+                                title={
+                                  targetGame
+                                    ? `Copia apenas 1 partida isolada (${targetGame.home_team.name} vs ${targetGame.away_team.name}) pronta para colar no analisador`
+                                    : 'Copia 1 partida isolada pronta para colar no analisador'
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                {copiedBatch ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                                    Copiado (1 jogo)
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" />
+                                    <span className="truncate max-w-[180px]">
+                                      {targetLabel
+                                        ? `Copiar JSON (${targetLabel})`
+                                        : 'Copiar JSON'}
+                                    </span>
+                                  </>
+                                )}
+                              </button>
+                            );
+                          })()}
                           <button
                             type="button"
                             onClick={handleExportBatchJson}
+                            title={
+                              collectedSnapshotIds.length > 1
+                                ? 'Baixa backup em lote como objeto indexado { total_partidas, partidas: { ... } } sem colchetes externos'
+                                : 'Baixa o JSON unitário da partida coletada'
+                            }
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             <Download className="w-3.5 h-3.5" />
-                            Exportar JSON ({collectedList.length})
+                            {collectedSnapshotIds.length > 1
+                              ? `Backup Lote JSON (${collectedSnapshotIds.length})`
+                              : 'Baixar JSON (1)'}
                           </button>
                         </>
                       ) : null}
@@ -1419,6 +1524,28 @@ export default function CourtPipeWorkspace() {
                                       </span>
                                     )
                                   ) : null}
+                                  {snapshotMap[g.game_id] ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleCopySingleSnapshot(g.game_id)
+                                      }
+                                      title="Copiar JSON unitário desta partida"
+                                      className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-900 cursor-pointer"
+                                    >
+                                      {copiedRowGameId === g.game_id ? (
+                                        <>
+                                          <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                                          Copiado
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="w-3.5 h-3.5" />
+                                          Copiar JSON
+                                        </>
+                                      )}
+                                    </button>
+                                  ) : null}
                                   <button
                                     type="button"
                                     onClick={() => handleInspectGame(g.game_id)}
@@ -1451,6 +1578,15 @@ export default function CourtPipeWorkspace() {
                   ? recordedSnapshotsMap[inspectedGameId] ?? {}
                   : {}
               }
+              pregameAnchors={
+                inspectedGameId
+                  ? pregameAnchorsMap[inspectedGameId] ?? {
+                      linha_total_pregame: '',
+                      spread_pregame: '',
+                    }
+                  : { linha_total_pregame: '', spread_pregame: '' }
+              }
+              onChangePregameAnchors={handleChangePregameAnchors}
               onRefreshGame={(id) => handleInspectGame(id, true)}
               onRecordSnapshot={handleRecordSnapshot}
               onResetSnapshots={handleResetSnapshots}
