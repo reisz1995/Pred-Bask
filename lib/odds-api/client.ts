@@ -59,6 +59,8 @@ export interface BatchOddsContext {
   sportKeysQueried: string[];
   creditsUsedThisBatch: number;
   lastRemainingCredits: number | null;
+  /** Lista ativa usada para priorizar o sport_key correto por competição. */
+  activeSports: OddsApiSport[];
 }
 
 const ODDS_API_BASE = 'https://api.the-odds-api.com/v4';
@@ -334,9 +336,13 @@ export function resolveSportKeysForGames(
     ) {
       continue;
     }
+    // British Basketball League também é "BBL": só mapeie para a liga alemã
+    // quando o país/competição indicar Alemanha.
     if (
       (comp.includes('bbl') || comp.includes('bundesliga')) &&
-      (country.includes('alem') || country.includes('german') || comp.includes('bbl')) &&
+      (country.includes('alem') ||
+        country.includes('german') ||
+        comp.includes('bundesliga')) &&
       addIfActive('basketball_germany_bbl')
     ) {
       continue;
@@ -392,13 +398,8 @@ export function extractMainTotalsFromBookmakers(
     return null;
   }
 
-  // Strictly inspect bookmakers[0] first; if it has no totals market, pick first bookmaker containing 'totals'
-  const ordered = [
-    bookmakers[0],
-    ...bookmakers.slice(1),
-  ];
-
-  for (const bm of ordered) {
+  // A ordem já prioriza bookmakers[0]; percorre até achar um mercado de totals.
+  for (const bm of bookmakers) {
     if (!bm || !Array.isArray(bm.markets)) continue;
     const totalsMarket = bm.markets.find((m) => m.key === 'totals');
     if (!totalsMarket || !Array.isArray(totalsMarket.outcomes)) continue;
@@ -573,6 +574,7 @@ export async function prepareBatchOddsContext(
       sportKeysQueried: [],
       creditsUsedThisBatch: 0,
       lastRemainingCredits: null,
+      activeSports: [],
     };
   }
 
@@ -585,6 +587,7 @@ export async function prepareBatchOddsContext(
       sportKeysQueried: [],
       creditsUsedThisBatch: 0,
       lastRemainingCredits: initialRemaining,
+      activeSports: [],
     };
   }
 
@@ -610,6 +613,7 @@ export async function prepareBatchOddsContext(
     sportKeysQueried: targetSportKeys,
     creditsUsedThisBatch,
     lastRemainingCredits,
+    activeSports: sports,
   };
 }
 
@@ -627,18 +631,43 @@ export function findOddsForNormalizedGame(
     return null;
   }
 
-  // First try sport_keys that appear relevant to the game's competition, then fallback to other fetched leagues in batch
+  const matchInput = {
+    homeName: game.homeName,
+    awayName: game.awayName,
+    startTime: game.startTime,
+  };
+
+  // Prioriza o sport_key resolvido para a competição desta partida antes de
+  // cair no conjunto global (evita casar com liga errada e gastar créditos à toa).
+  const preferredKeys = new Set(
+    resolveSportKeysForGames(ctx.activeSports, [
+      {
+        gameId: 0,
+        competitionName: game.competitionName,
+        country: game.country,
+        homeName: game.homeName,
+        awayName: game.awayName,
+        startTime: game.startTime,
+      },
+    ])
+  );
+
+  if (preferredKeys.size > 0) {
+    const preferredEvents: OddsApiEvent[] = [];
+    for (const key of preferredKeys) {
+      preferredEvents.push(...(ctx.eventsBySportKey.get(key) ?? []));
+    }
+    const preferredMatch = matchGameToOddsEvents(
+      matchInput,
+      preferredEvents
+    );
+    if (preferredMatch) return preferredMatch;
+  }
+
   const allEvents: OddsApiEvent[] = [];
   for (const events of ctx.eventsBySportKey.values()) {
     allEvents.push(...events);
   }
 
-  return matchGameToOddsEvents(
-    {
-      homeName: game.homeName,
-      awayName: game.awayName,
-      startTime: game.startTime,
-    },
-    allEvents
-  );
+  return matchGameToOddsEvents(matchInput, allEvents);
 }

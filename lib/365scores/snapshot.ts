@@ -27,7 +27,8 @@ export interface SnapshotPayload {
   tempo_decorrido_min: string;
   tempo_restante_min: string;
   placar: Record<string, number | null>;
-  pontos_por_quarto: Record<string, number[]>;
+  // Mantém null para quartos ainda não disputados, preservando o alinhamento.
+  pontos_por_quarto: Record<string, Array<number | null>>;
   posse_de_bola?: string | null;
   mercado_odds: SnapshotMercadoOdds;
   estatisticas_boxscore: {
@@ -71,6 +72,12 @@ export interface SnapshotDocument {
   snapshot_atual: SnapshotPayload;
 }
 
+/** Capturas manuais feitas durante o 4º quarto. */
+export interface RecordedSnapshots {
+  snapshot_1_inicio_q4?: SnapshotPayload;
+  snapshot_2_meio_q4?: SnapshotPayload;
+}
+
 type RawObj = Record<string, unknown>;
 
 function asObj(val: unknown): RawObj | null {
@@ -95,7 +102,8 @@ function toNum(val: unknown): number | null {
 }
 
 function formatPct(made: number | null, att: number | null): string {
-  if (made === null || att === null) return '0/0 (0%)';
+  // Dado ausente não é o mesmo que "0 tentativas": preserve a distinção.
+  if (made === null || att === null) return '—';
   const pct = att > 0 ? ((made / att) * 100).toFixed(1).replace(/\.0$/, '') : '0';
   return `${made}/${att} (${pct}%)`;
 }
@@ -139,21 +147,11 @@ function inferLeaguePpg(competitionName: string): number {
   return 160;
 }
 
-function parseClockToMinutesDecimal(clock: string | null): number | null {
-  if (!clock) return null;
-  const m = clock.trim().match(/^(\d+):(\d{2})$/);
-  if (!m) return null;
-  const mins = parseInt(m[1], 10);
-  const secs = parseInt(m[2], 10);
-  if (!Number.isFinite(mins) || !Number.isFinite(secs)) return null;
-  return Number(`${mins}.${String(secs).padStart(2, '0')}`);
-}
-
-function formatMinSec(totalSeconds: number): string {
+function formatDecimalMinutes(totalSeconds: number): string {
+  // Campos se chamam *_min e duracao_real_quarto é minuto decimal.
+  // Retorna minutos decimais (ex.: 15.78), não "15.47" (que parecia MM:SS).
   const clamped = Math.max(0, Math.round(totalSeconds));
-  const m = Math.floor(clamped / 60);
-  const s = clamped % 60;
-  return `${m}.${String(s).padStart(2, '0')}`;
+  return (clamped / 60).toFixed(2);
 }
 
 function computeClockMetrics(
@@ -218,10 +216,10 @@ function computeClockMetrics(
   const q4Remaining = inQ4 ? qRemainingSec : qSec;
 
   return {
-    tempo_decorrido_q4_min: formatMinSec(q4Elapsed),
-    tempo_restante_q4_min: formatMinSec(q4Remaining),
-    tempo_decorrido_min: formatMinSec(elapsedSecTotal),
-    tempo_restante_min: formatMinSec(remainingSecTotal),
+    tempo_decorrido_q4_min: formatDecimalMinutes(q4Elapsed),
+    tempo_restante_q4_min: formatDecimalMinutes(q4Remaining),
+    tempo_decorrido_min: formatDecimalMinutes(elapsedSecTotal),
+    tempo_restante_min: formatDecimalMinutes(remainingSecTotal),
   };
 }
 
@@ -560,21 +558,22 @@ export function buildSnapshotDocument(
   };
 
   const clockMetrics = computeClockMetrics(normalized, qDuration);
-  const homeQuarters = [
+  // Não filtrar nulls: filtrar desloca Q2 para a posição de Q1.
+  const homeQuarters: Array<number | null> = [
     home.quarter_scores.Q1,
     home.quarter_scores.Q2,
     home.quarter_scores.Q3,
     home.quarter_scores.Q4,
     home.quarter_scores.OT,
-  ].filter((v): v is number => v !== null);
+  ];
 
-  const awayQuarters = [
+  const awayQuarters: Array<number | null> = [
     away.quarter_scores.Q1,
     away.quarter_scores.Q2,
     away.quarter_scores.Q3,
     away.quarter_scores.Q4,
     away.quarter_scores.OT,
-  ].filter((v): v is number => v !== null);
+  ];
 
   const spreadAnd4Q = extractSpreadAnd4Q(normalized, rawPayload);
   const pbpInsights = analyzePlayByPlay(normalized, pbpPayload ?? null);
@@ -683,9 +682,6 @@ export function buildSnapshotDocument(
       : {}),
     ...(contexto ? { contexto_adicional: contexto } : {}),
   };
-
-  // Silence unused helper warning if clock decimal is needed in future
-  void parseClockToMinutesDecimal;
 
   return {
     metadados,

@@ -6,11 +6,42 @@ import {
   fetchCurrentBasketballGames,
 } from '@/lib/365scores/collector';
 import { extractDiscoveryFrom365 } from '@/lib/365scores/normalizer';
+import {
+  consumeRateLimit,
+  getClientKey,
+  isAuthorizedRequest,
+  pruneRateLimitBuckets,
+} from '@/lib/rate-limit';
 
 const DATE_REGEX = /^\d{2}\/\d{2}\/\d{4}$/;
 
 export async function GET(req: NextRequest) {
   try {
+    if (!isAuthorizedRequest(req)) {
+      return NextResponse.json(
+        { error: 'Não autorizado. Envie o token da API.' },
+        { status: 401 }
+      );
+    }
+
+    pruneRateLimitBuckets();
+    const limit = consumeRateLimit(
+      `discover:${getClientKey(req)}`,
+      60,
+      60_000
+    );
+    if (!limit.allowed) {
+      return NextResponse.json(
+        {
+          error: `Limite de consultas excedido. Tente novamente em ${limit.retryAfterSeconds}s.`,
+        },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(limit.retryAfterSeconds) },
+        }
+      );
+    }
+
     const { searchParams } = new URL(req.url);
     const mode = searchParams.get('mode') === 'date_range' ? 'date_range' : 'current';
     const startDate = searchParams.get('startDate')?.trim() ?? '';

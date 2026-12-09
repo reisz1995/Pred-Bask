@@ -34,7 +34,7 @@ Converta o JSON bruto da partida em um JSON estritamente estruturado no modelo S
     "tempo_decorrido_min": "30.00",
     "tempo_restante_min": "10.00",
     "placar": { "<Mandante>": number, "<Visitante>": number, "total_acumulado": number },
-    "pontos_por_quarto": { "<Mandante>": number[], "<Visitante>": number[] },
+    "pontos_por_quarto": { "<Mandante>": [number|null], "<Visitante>": [number|null] },
     "mercado_odds": {
       "linha_total_principal": number | null,
       "odd_over_principal": number | null,
@@ -59,7 +59,7 @@ Converta o JSON bruto da partida em um JSON estritamente estruturado no modelo S
     }
   }
 }
-Use os nomes reais das equipes como chaves dentro de placar, pontos_por_quarto e estatisticas_boxscore. Garanta que valores numéricos (odds, linhas, contagens, pontos) sejam numbers e não strings.`;
+Use os nomes reais das equipes como chaves dentro de placar, pontos_por_quarto e estatisticas_boxscore. Garanta que valores numéricos (odds, linhas, contagens, pontos) sejam numbers e não strings. Em pontos_por_quarto, use null para quartos ainda não disputados. Em estatisticas_boxscore, use "—" quando a estatística não estiver disponível (não invente 0/0).`;
 
 export const COLLECTOR_ENDPOINT_SPEC = {
   current:

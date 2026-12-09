@@ -1,5 +1,5 @@
 {
-  "name": "CourtPipe — Coletor Multi-Ligas de Basquete",
+  "name": "Pred/Bask — Coletor Multi-Ligas de Basquete",
   "description": "Coletor multi-ligas e normalizador universal de estatísticas de basquete no padrão NBA via 365Scores e Parser IA.",
   "requestFramePermissions": [],
   "majorCapabilities": [

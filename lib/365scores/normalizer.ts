@@ -3,6 +3,7 @@ import type {
   BoxscoreVolume,
   DiscoveredCompetition,
   DiscoveredGameSummary,
+  IntegrityStatus,
   MarketOdds,
   NormalizedBasketballGame,
   NormalizedTeamStats,
@@ -49,16 +50,15 @@ function normalizeLabel(input: string): string {
 
 export function inferPeriodFormat(competitionName: string): '4x10' | '4x12' {
   const norm = normalizeLabel(competitionName);
+  // WNBA e Summer League jogam 4x10; não caem na regra 4x12 da NBA.
+  if (norm.includes('wnba') || norm.includes('summer league')) return '4x10';
   if (
     norm.includes('nba') ||
     norm.includes('g league') ||
     norm.includes('g-league') ||
     norm.includes('cba') ||
-    norm.includes('pba') ||
-    norm.includes('summer league')
+    norm.includes('pba')
   ) {
-    // WNBA is 4x10! Check WNBA explicitly before NBA
-    if (norm.includes('wnba')) return '4x10';
     return '4x12';
   }
   return '4x10';
@@ -73,44 +73,42 @@ export function mapStatus(
   ).trim();
   const normText = normalizeLabel(statusText);
 
+  // statusGroup é a fonte mais confiável; o texto é apenas fallback.
+  if (statusGroup === 4) {
+    return { status: 'finished', status_label: statusText || 'Encerrado' };
+  }
+  if (statusGroup === 3) {
+    return { status: 'live', status_label: statusText || 'Ao Vivo' };
+  }
+  if (statusGroup === 2) {
+    return { status: 'scheduled', status_label: statusText || 'Agendado' };
+  }
+
   if (
-    statusGroup === 4 ||
-    normText.includes('final') ||
-    normText.includes('encerr') ||
-    normText.includes('ended') ||
-    normText.includes('termin') ||
-    normText === 'ft'
+    /(^|\s)(final|encerrado|terminado|ended|ft)(\s|$)/.test(normText) ||
+    normText === 'fim' ||
+    normText.includes('fim de jogo') ||
+    normText.includes('fim da partida')
   ) {
     return { status: 'finished', status_label: statusText || 'Encerrado' };
   }
   if (
-    statusGroup === 3 ||
-    normText.includes('ao vivo') ||
-    normText.includes('live') ||
-    normText.includes('quarter') ||
-    normText.includes('quarto') ||
-    normText.includes('intervalo') ||
-    normText.includes('halftime') ||
-    normText.includes('ot') ||
-    normText.includes('prorrog')
+    /(^|\s)(ao vivo|live|quarter|quarto|periodo|intervalo|halftime|overtime|prorrog\w*|ot)(\s|$)/.test(
+      normText
+    ) ||
+    normText.includes('primeiro tempo') ||
+    normText.includes('segundo tempo')
   ) {
     return { status: 'live', status_label: statusText || 'Ao Vivo' };
   }
   if (
-    statusGroup === 2 ||
-    normText.includes('agend') ||
-    normText.includes('sched') ||
-    normText.includes('not started') ||
-    normText.includes('em breve')
+    /(^|\s)(agend\w*|program\w*|sched\w*|not started|nao iniciado|em breve)(\s|$)/.test(
+      normText
+    )
   ) {
     return { status: 'scheduled', status_label: statusText || 'Agendado' };
   }
-  if (
-    normText.includes('adiad') ||
-    normText.includes('postpon') ||
-    normText.includes('cancel') ||
-    normText.includes('susp')
-  ) {
+  if (/(adiad\w*|postpon\w*|cancel\w*|susp\w*)/.test(normText)) {
     return { status: 'postponed', status_label: statusText || 'Adiado' };
   }
 
@@ -494,12 +492,24 @@ function applyStatToBox(box: BoxscoreVolume, rawName: string, valRaw: unknown, a
   }
 }
 
+interface BoxscoreExtraction {
+  box: BoxscoreVolume;
+  source: 'team' | 'players' | 'none';
+  player_points_sum: number | null;
+}
+
+function isPointsStat(normName: string): boolean {
+  return normName === 'pontos' || normName === 'points' || normName === 'pts';
+}
+
 function extractBoxscoreVolume(
   rawGame: RawObj,
   competitor: RawObj | null
-): BoxscoreVolume {
+): BoxscoreExtraction {
   const box = emptyBoxscore();
-  if (!competitor) return box;
+  if (!competitor) {
+    return { box, source: 'none', player_points_sum: null };
+  }
 
   // Gather candidate stat arrays: competitor.statistics or game.statistics filtered by competitorId
   const compId = toInt(competitor.id);
@@ -516,7 +526,11 @@ function extractBoxscoreVolume(
 
   const statsList = compStats.length > 0 ? compStats : gameStats;
 
+  let source: BoxscoreExtraction['source'] = 'none';
+  let playerPointsSum: number | null = null;
+
   if (statsList.length > 0) {
+    source = 'team';
     for (const item of statsList) {
       const stat = asObj(item);
       if (!stat) continue;
@@ -529,6 +543,10 @@ function extractBoxscoreVolume(
     // Fallback: aggregate player-level boxscore from competitor.lineups.members[].stats (standard in 365Scores /web/game/)
     const lineups = asObj(competitor.lineups);
     const members = asArr(lineups?.members);
+    let sawStats = false;
+    let pointsSum = 0;
+    let sawPoints = false;
+
     for (const m of members) {
       const member = asObj(m);
       if (!member) continue;
@@ -539,9 +557,23 @@ function extractBoxscoreVolume(
         const rawName = String(stat.name ?? stat.shortName ?? '').trim();
         if (!rawName) continue;
         const valRaw = stat.value ?? stat.displayValue;
+        sawStats = true;
+
+        if (isPointsStat(normalizeLabel(rawName))) {
+          const pts = toInt(valRaw);
+          if (pts !== null) {
+            pointsSum += pts;
+            sawPoints = true;
+          }
+          continue;
+        }
+
         applyStatToBox(box, rawName, valRaw, true);
       }
     }
+
+    if (sawStats) source = 'players';
+    playerPointsSum = sawPoints ? pointsSum : null;
   }
 
   // Derive FGM/FGA from 2P + 3P if missing
@@ -565,7 +597,7 @@ function extractBoxscoreVolume(
     box.REB = box.OREB + box.DREB;
   }
 
-  return box;
+  return { box, source, player_points_sum: playerPointsSum };
 }
 
 function computeReconstructedPoints(box: BoxscoreVolume): number | null {
@@ -596,9 +628,43 @@ function parseLineNumberFromText(text: string): number | null {
   return Number.isFinite(val) ? val : null;
 }
 
-function isTotalMarket(name: string, lineTypeId: number | null): boolean {
+// IDs de mercados que não são o total de pontos da partida inteira.
+// No feed live, 72/73/74/77 são totais de pontos/rebotes/assistências/3pts.
+const NON_FULL_GAME_TOTAL_IDS = new Set([33, 35, 72, 73, 74, 77]);
+
+function isFullGameTotalMarket(
+  name: string,
+  lineTypeId: number | null
+): boolean {
+  if (lineTypeId !== null) {
+    if (lineTypeId === 2 || lineTypeId === 34) return true;
+    if (NON_FULL_GAME_TOTAL_IDS.has(lineTypeId)) return false;
+  }
+
   const norm = normalizeLabel(name);
-  if (lineTypeId === 2 || lineTypeId === 34) return true;
+  if (!norm) return false;
+  if (
+    norm.includes('assist') ||
+    norm.includes('rebote') ||
+    norm.includes('rebound') ||
+    norm.includes('3 ponto') ||
+    norm.includes('3pt') ||
+    norm.includes('triplo') ||
+    norm.includes('quarto') ||
+    norm.includes('periodo') ||
+    norm.includes('period') ||
+    norm.includes('1q') ||
+    norm.includes('2q') ||
+    norm.includes('3q') ||
+    norm.includes('4q') ||
+    norm.includes('jogador') ||
+    norm.includes('player') ||
+    norm.includes('equipe') ||
+    norm.includes('team')
+  ) {
+    return false;
+  }
+
   return (
     norm.includes('total') ||
     norm.includes('over/under') ||
@@ -636,6 +702,9 @@ export function extractMarketOdds(
     }
   };
 
+  // liveOdds.lines é onde o 365Scores publica os totais durante a partida
+  // (ex.: { lineTypeId: 34, internalOptionValue: "222.5" }).
+  pushIfPresent(rawGame.liveOdds);
   pushIfPresent(rawGame.mainOdds);
   pushIfPresent(rawGame.bestOdds);
   pushIfPresent(rawGame.odds);
@@ -647,7 +716,13 @@ export function extractMarketOdds(
 
   const collectedLines = new Map<
     number,
-    { over_odds: number | null; under_odds: number | null; isMain: boolean }
+    {
+      over_odds: number | null;
+      under_odds: number | null;
+      isMain: boolean;
+      bookmaker: string | null;
+      last_update: string | null;
+    }
   >();
 
   for (const item of candidates) {
@@ -679,8 +754,9 @@ export function extractMarketOdds(
       const optionNames = options
         .map((o) => normalizeLabel(String(asObj(o)?.name ?? '')))
         .join(' ');
-      const looksLikeOU =
-        isTotalMarket(marketName, lineTypeId) ||
+      const marketIsTotal = isFullGameTotalMarket(marketName, lineTypeId);
+      const emptyMarketName = !normalizeLabel(marketName).trim();
+      const hasExplicitOuOptions =
         optionNames.includes('over') ||
         optionNames.includes('under') ||
         optionNames.includes('mais de') ||
@@ -688,7 +764,12 @@ export function extractMarketOdds(
         optionNames.includes('acima') ||
         optionNames.includes('abaixo');
 
-      if (!looksLikeOU) continue;
+      // Só aceita mercados claramente de total da partida inteira. Isso evita
+      // confundir "Total de assistências/rebotes/3pts" e linhas por quarto
+      // (ex.: lineTypeId 72–77 no feed live) com o total do jogo.
+      if (!marketIsTotal && !(emptyMarketName && hasExplicitOuOptions)) {
+        continue;
+      }
 
       let lineVal = toNum(
         lineObj.line ??
@@ -701,10 +782,29 @@ export function extractMarketOdds(
       let overOdds: number | null = null;
       let underOdds: number | null = null;
 
+      const bookmakerName =
+        String(
+          asObj(lineObj.bookmaker)?.name ??
+            asObj(oddsObj.bookmaker)?.name ??
+            lineObj.bookmakerName ??
+            oddsObj.bookmakerName ??
+            ''
+        ).trim() || null;
+      const lastUpdate =
+        String(
+          lineObj.lastUpdate ??
+            lineObj.last_update ??
+            oddsObj.lastUpdate ??
+            oddsObj.last_update ??
+            ''
+        ).trim() || null;
+
       for (const optRaw of options) {
         const opt = asObj(optRaw);
         if (!opt) continue;
-        const optName = normalizeLabel(String(opt.name ?? opt.shortName ?? ''));
+        const rawOptName = String(opt.name ?? opt.shortName ?? '');
+        const optName = normalizeLabel(rawOptName);
+        const optNum = toInt(opt.num);
         const rateObj = asObj(opt.rate);
         const rate =
           toNum(rateObj?.decimal) ??
@@ -717,19 +817,29 @@ export function extractMarketOdds(
           lineVal = optLine;
         }
 
-        if (
+        let isOver =
           optName.includes('over') ||
           optName.includes('mais') ||
           optName.includes('acima') ||
-          optName.startsWith('o ')
-        ) {
-          overOdds = rate;
-        } else if (
+          optName.startsWith('o ');
+        let isUnder =
           optName.includes('under') ||
           optName.includes('menos') ||
           optName.includes('abaixo') ||
-          optName.startsWith('u ')
-        ) {
+          optName.startsWith('u ');
+
+        // O feed live usa "- 222.5" (under) e "+ 222.5" (over), às vezes
+        // apenas com num=1/num=2 em vez de rótulos "Mais/Menos".
+        if (!isOver && !isUnder) {
+          if (/^\s*\+/.test(rawOptName)) isOver = true;
+          else if (/^\s*[-–—]/.test(rawOptName)) isUnder = true;
+          else if (optNum === 2) isOver = true;
+          else if (optNum === 1) isUnder = true;
+        }
+
+        if (isOver) {
+          overOdds = rate;
+        } else if (isUnder) {
           underOdds = rate;
         }
       }
@@ -744,6 +854,8 @@ export function extractMarketOdds(
             over_odds: overOdds ?? existing?.over_odds ?? null,
             under_odds: underOdds ?? existing?.under_odds ?? null,
             isMain: isMain || existing?.isMain || false,
+            bookmaker: bookmakerName ?? existing?.bookmaker ?? null,
+            last_update: lastUpdate ?? existing?.last_update ?? null,
           });
         }
       }
@@ -765,6 +877,8 @@ export function extractMarketOdds(
     result.linha_principal = mainEntry[0];
     result.odd_over = mainEntry[1].over_odds;
     result.odd_under = mainEntry[1].under_odds;
+    result.bookmaker = mainEntry[1].bookmaker;
+    result.last_update = mainEntry[1].last_update;
 
     result.alt_lines = entries
       .filter(([line]) => line !== mainEntry[0])
@@ -787,10 +901,32 @@ function normalizeTeam(
   const rawScore = toInt(competitor?.score);
   const score = rawScore !== null && rawScore >= 0 ? rawScore : null;
   const quarterScores = extractQuarterScores(rawGame, competitor, side);
-  const boxscore = extractBoxscoreVolume(rawGame, competitor);
+  const extraction = extractBoxscoreVolume(rawGame, competitor);
+  const boxscore = extraction.box;
   const reconstructed = computeReconstructedPoints(boxscore);
+
+  // O volume por jogador costuma chegar incompleto/atrasado durante jogos ao vivo.
+  // Só consideramos a auditoria confiável quando a soma de pontos dos jogadores
+  // fecha com o placar oficial (ou quando a fonte é o agregado do time).
+  const complete =
+    extraction.source === 'team'
+      ? true
+      : extraction.source === 'players' &&
+          score !== null &&
+          extraction.player_points_sum !== null
+        ? extraction.player_points_sum === score
+        : false;
+
   const mismatch =
-    score !== null && reconstructed !== null ? reconstructed !== score : false;
+    complete && score !== null && reconstructed !== null
+      ? reconstructed !== score
+      : false;
+
+  const integrityStatus: IntegrityStatus = mismatch
+    ? 'mismatch'
+    : complete && reconstructed !== null
+      ? 'ok'
+      : 'unverifiable';
 
   return {
     id: toInt(competitor?.id) ?? 0,
@@ -806,6 +942,10 @@ function normalizeTeam(
     boxscore_volume: boxscore,
     reconstructed_points: reconstructed,
     score_mismatch: mismatch,
+    boxscore_source: extraction.source,
+    boxscore_complete: complete,
+    player_points_sum: extraction.player_points_sum,
+    integrity_status: integrityStatus,
   };
 }
 
@@ -856,11 +996,28 @@ export function normalizeGamePayload(
   const { status, status_label } = mapStatus(rawGame);
   const periodFormat = inferPeriodFormat(competitionName);
 
-  const currentStageObj = asArr(rawGame.stages).find(
-    (s) => Boolean(asObj(s)?.isCurrentStage)
-  );
+  const stageCandidates = asArr(rawGame.stages)
+    .map((s) => asObj(s))
+    .filter((s): s is RawObj => s !== null);
+
+  const isSummaryStage = (stage: RawObj): boolean => {
+    const norm = normalizeLabel(String(stage.name ?? stage.shortName ?? ''));
+    return (
+      norm.includes('resultado parcial') ||
+      norm === 'placar' ||
+      norm.includes('score') ||
+      norm.startsWith('total')
+    );
+  };
+
+  // O payload real usa isLive/isCurrent (não isCurrentStage) e inclui uma
+  // linha-resumo "Resultado Parcial"/"Placar" que deve ser ignorada.
+  const currentStageObj =
+    stageCandidates.find((s) => Boolean(s.isLive) && !isSummaryStage(s)) ??
+    stageCandidates.find((s) => Boolean(s.isCurrent) && !isSummaryStage(s));
+
   const currentStage = currentStageObj
-    ? String(asObj(currentStageObj)?.name ?? asObj(currentStageObj)?.shortName ?? '')
+    ? String(currentStageObj.name ?? currentStageObj.shortName ?? '')
     : rawGame.stageName
       ? String(rawGame.stageName)
       : null;
@@ -877,6 +1034,12 @@ export function normalizeGamePayload(
   const awayTeam = normalizeTeam(rawGame, awayComp, 'away');
 
   const anyMismatch = homeTeam.score_mismatch || awayTeam.score_mismatch;
+  const teamStatuses = [homeTeam.integrity_status, awayTeam.integrity_status];
+  const integrityStatus: IntegrityStatus = teamStatuses.includes('mismatch')
+    ? 'mismatch'
+    : teamStatuses.every((s) => s === 'ok')
+      ? 'ok'
+      : 'unverifiable';
 
   const marketOdds = extractMarketOdds(rawGame, payload);
 
@@ -895,11 +1058,18 @@ export function normalizeGamePayload(
     away_team: awayTeam,
     score_mismatch: anyMismatch,
     integrity_warning: anyMismatch,
+    integrity_status: integrityStatus,
     integrity_details: {
       home_official: homeTeam.score,
       home_reconstructed: homeTeam.reconstructed_points,
       away_official: awayTeam.score,
       away_reconstructed: awayTeam.reconstructed_points,
+      home_boxscore_source: homeTeam.boxscore_source,
+      away_boxscore_source: awayTeam.boxscore_source,
+      home_boxscore_complete: homeTeam.boxscore_complete,
+      away_boxscore_complete: awayTeam.boxscore_complete,
+      home_player_points_sum: homeTeam.player_points_sum,
+      away_player_points_sum: awayTeam.player_points_sum,
     },
     market_odds: marketOdds,
   };

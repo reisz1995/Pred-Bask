@@ -49,6 +49,7 @@ export async function fetch365Json<T = Record<string, unknown>>(
           await sleep(600 * (attempt + 1));
           continue;
         }
+        // 4xx não transitório falha rápido; não repete sem sleep.
         throw new Error(
           `365Scores API respondeu com HTTP ${response.status} (${response.statusText})`
         );
@@ -72,9 +73,8 @@ export async function fetch365Json<T = Record<string, unknown>>(
         continue;
       }
 
-      if (attempt >= maxRetries) {
-        break;
-      }
+      // Erro não transitório (ou tentativas esgotadas): não insiste.
+      throw lastError;
     }
   }
 
@@ -113,12 +113,34 @@ export async function fetchBasketballGameDetail(gameId: number) {
   return fetch365Json<Record<string, unknown>>(url);
 }
 
+function is365ScoresHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === '365scores.com' || host.endsWith('.365scores.com');
+}
+
+/** Extrai a URL do feed de play-by-play do payload de detalhe do jogo. */
+export function extractPlayByPlayFeedUrl(
+  raw: Record<string, unknown> | null | undefined
+): string | null {
+  const rawGame =
+    raw?.game && typeof raw.game === 'object'
+      ? (raw.game as Record<string, unknown>)
+      : null;
+  const pbp =
+    rawGame?.playByPlay && typeof rawGame.playByPlay === 'object'
+      ? (rawGame.playByPlay as Record<string, unknown>)
+      : null;
+  return typeof pbp?.feedURL === 'string' && pbp.feedURL.trim()
+    ? pbp.feedURL.trim()
+    : null;
+}
+
 export async function fetchPlayByPlay(
   feedUrl: string
 ): Promise<Record<string, unknown> | null> {
   try {
     const parsed = new URL(feedUrl);
-    if (!parsed.hostname.endsWith('365scores.com')) {
+    if (parsed.protocol !== 'https:' || !is365ScoresHost(parsed.hostname)) {
       return null;
     }
     return await fetch365Json<Record<string, unknown>>(feedUrl, {

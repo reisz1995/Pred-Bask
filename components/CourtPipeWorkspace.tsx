@@ -24,7 +24,11 @@ import type {
   DiscoveredGameSummary,
   NormalizedBasketballGame,
 } from '@/lib/365scores/types';
-import type { SnapshotDocument } from '@/lib/365scores/snapshot';
+import type {
+  RecordedSnapshots,
+  SnapshotDocument,
+} from '@/lib/365scores/snapshot';
+import { getApiAuthHeaders } from '@/lib/api-client-auth';
 import BoxscoreInspector from './BoxscoreInspector';
 import SchemaReferenceView from './SchemaReferenceView';
 import UniversalParserView from './UniversalParserView';
@@ -33,12 +37,42 @@ type ActiveTab = 'collector' | 'inspector' | 'parser' | 'schema';
 type SourceMode = 'current' | 'date_range';
 type StatusFilter = 'all' | 'live' | 'finished' | 'scheduled';
 
+// Mesmo fuso usado pela API/snapshot, para não divergir fora do Brasil.
+const DISPLAY_TIME_ZONE = 'America/Fortaleza';
+
 function formatTodayBR(): string {
-  const now = new Date();
-  const dd = String(now.getDate()).padStart(2, '0');
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const yyyy = now.getFullYear();
-  return `${dd}/${mm}/${yyyy}`;
+  try {
+    const parts = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: DISPLAY_TIME_ZONE,
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    }).formatToParts(new Date());
+    const get = (type: string) =>
+      parts.find((p) => p.type === type)?.value ?? '';
+    return `${get('day')}/${get('month')}/${get('year')}`;
+  } catch {
+    const now = new Date();
+    return `${String(now.getDate()).padStart(2, '0')}/${String(
+      now.getMonth() + 1
+    ).padStart(2, '0')}/${now.getFullYear()}`;
+  }
+}
+
+function formatTimeBR(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat('pt-BR', {
+      timeZone: DISPLAY_TIME_ZONE,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(iso));
+  } catch {
+    return new Date(iso).toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
 }
 
 export default function CourtPipeWorkspace() {
@@ -73,6 +107,11 @@ export default function CourtPipeWorkspace() {
   const [snapshotMap, setSnapshotMap] = useState<
     Record<number, SnapshotDocument>
   >({});
+  // Capturas manuais de Q4 ficam no workspace para sobreviver à troca de abas
+  // e entram na exportação em lote.
+  const [recordedSnapshotsMap, setRecordedSnapshotsMap] = useState<
+    Record<number, RecordedSnapshots>
+  >({});
   const [rawMap, setRawMap] = useState<Record<number, unknown>>({});
   const [isCollecting, setIsCollecting] = useState<boolean>(false);
   const [collectProgress, setCollectProgress] = useState<{
@@ -82,6 +121,11 @@ export default function CourtPipeWorkspace() {
     errors: number;
   } | null>(null);
   const [collectError, setCollectError] = useState<string | null>(null);
+  const [collectSummary, setCollectSummary] = useState<{
+    collectedCount: number;
+    errorCount: number;
+  } | null>(null);
+  const [selectionNotice, setSelectionNotice] = useState<string | null>(null);
   const [copiedBatch, setCopiedBatch] = useState<boolean>(false);
 
   // Inspector & Parser handoff
@@ -107,6 +151,7 @@ export default function CourtPipeWorkspace() {
 
         const res = await fetch(`/api/games/discover?${params.toString()}`, {
           cache: 'no-store',
+          headers: getApiAuthHeaders(),
         });
         const data = (await res.json()) as {
           competitions?: DiscoveredCompetition[];
@@ -137,7 +182,10 @@ export default function CourtPipeWorkspace() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/games/discover?mode=current', { cache: 'no-store' })
+    fetch('/api/games/discover?mode=current', {
+      cache: 'no-store',
+      headers: getApiAuthHeaders(),
+    })
       .then(async (res) => {
         const data = (await res.json()) as {
           competitions?: DiscoveredCompetition[];
@@ -241,6 +289,12 @@ export default function CourtPipeWorkspace() {
     [collectedList]
   );
 
+  const unverifiableCount = useMemo(
+    () =>
+      collectedList.filter((g) => g.integrity_status === 'unverifiable').length,
+    [collectedList]
+  );
+
   const toggleSelectGame = (gameId: number) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -251,11 +305,18 @@ export default function CourtPipeWorkspace() {
   };
 
   const selectAllVisible = () => {
-    setSelectedIds(new Set(filteredGames.slice(0, 40).map((g) => g.game_id)));
+    const capped = filteredGames.slice(0, 40).map((g) => g.game_id);
+    setSelectedIds(new Set(capped));
+    setSelectionNotice(
+      filteredGames.length > 40
+        ? `Seleção limitada a 40 partidas (de ${filteredGames.length} visíveis).`
+        : null
+    );
   };
 
   const clearSelection = () => {
     setSelectedIds(new Set());
+    setSelectionNotice(null);
   };
 
   const handleBatchCollect = async () => {
@@ -268,6 +329,8 @@ export default function CourtPipeWorkspace() {
 
     setIsCollecting(true);
     setCollectError(null);
+    setCollectSummary(null);
+    setSelectionNotice(null);
     setCollectProgress({
       index: 0,
       total: targetIds.length,
@@ -291,7 +354,10 @@ export default function CourtPipeWorkspace() {
 
       const res = await fetch('/api/games/collect', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getApiAuthHeaders(),
+        },
         body: JSON.stringify({ gameIds: targetIds, gamesMeta, delayMs: 500 }),
       });
 
@@ -328,7 +394,7 @@ export default function CourtPipeWorkspace() {
           }
 
           if (!dataStr) continue;
-          const payload = JSON.parse(dataStr) as {
+          let payload: {
             index?: number;
             total?: number;
             gameId?: number;
@@ -338,7 +404,13 @@ export default function CourtPipeWorkspace() {
             raw?: unknown;
             error?: string;
             errorCount?: number;
+            collectedCount?: number;
           };
+          try {
+            payload = JSON.parse(dataStr);
+          } catch {
+            continue;
+          }
 
           if (eventName === 'progress') {
             setCollectProgress((prev) => ({
@@ -368,6 +440,20 @@ export default function CourtPipeWorkspace() {
                 }));
               }
             }
+          } else if (eventName === 'error') {
+            setCollectError(payload.error ?? 'Erro durante a coleta em lote.');
+          } else if (eventName === 'complete') {
+            const collectedCount = payload.collectedCount ?? 0;
+            setCollectSummary({
+              collectedCount,
+              errorCount: payload.errorCount ?? 0,
+            });
+            setCollectProgress({
+              index: payload.total ?? targetIds.length,
+              total: payload.total ?? targetIds.length,
+              currentGameId: null,
+              errors: payload.errorCount ?? 0,
+            });
           }
         }
       }
@@ -395,7 +481,10 @@ export default function CourtPipeWorkspace() {
 
     setIsInspectingSingle(true);
     try {
-      const res = await fetch(`/api/games/${gameId}`, { cache: 'no-store' });
+      const res = await fetch(`/api/games/${gameId}`, {
+        cache: 'no-store',
+        headers: getApiAuthHeaders(),
+      });
       const data = (await res.json()) as {
         normalized?: NormalizedBasketballGame;
         snapshot?: SnapshotDocument;
@@ -434,10 +523,53 @@ export default function CourtPipeWorkspace() {
     }
   };
 
+  const handleRecordSnapshot = (
+    gameId: number,
+    slot: 'snapshot_1_inicio_q4' | 'snapshot_2_meio_q4',
+    payload: RecordedSnapshots['snapshot_1_inicio_q4']
+  ) => {
+    if (!payload) return;
+    setRecordedSnapshotsMap((prev) => ({
+      ...prev,
+      [gameId]: {
+        ...prev[gameId],
+        [slot]: payload,
+      },
+    }));
+  };
+
+  const handleResetSnapshots = (gameId: number) => {
+    setRecordedSnapshotsMap((prev) => {
+      const next = { ...prev };
+      delete next[gameId];
+      return next;
+    });
+  };
+
+  const buildExportPayload = () => {
+    const entries = Object.entries(snapshotMap);
+    if (entries.length === 0) return collectedList;
+
+    return entries.map(([id, snap]) => {
+      const rec = recordedSnapshotsMap[Number(id)];
+      if (!rec || (!rec.snapshot_1_inicio_q4 && !rec.snapshot_2_meio_q4)) {
+        return snap;
+      }
+      // Mesmo formato composto exibido no inspetor, agora incluído no lote.
+      return {
+        metadados: snap.metadados,
+        ...(rec.snapshot_1_inicio_q4
+          ? { snapshot_1_inicio_q4: rec.snapshot_1_inicio_q4 }
+          : {}),
+        ...(rec.snapshot_2_meio_q4
+          ? { snapshot_2_meio_q4: rec.snapshot_2_meio_q4 }
+          : {}),
+      };
+    });
+  };
+
   const handleExportBatchJson = () => {
-    const snapshotsList = Object.values(snapshotMap);
-    const payload =
-      snapshotsList.length > 0 ? snapshotsList : collectedList;
+    const payload = buildExportPayload();
     if (payload.length === 0) return;
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json',
@@ -453,9 +585,7 @@ export default function CourtPipeWorkspace() {
   };
 
   const handleCopyBatchJson = async () => {
-    const snapshotsList = Object.values(snapshotMap);
-    const payload =
-      snapshotsList.length > 0 ? snapshotsList : collectedList;
+    const payload = buildExportPayload();
     if (payload.length === 0) return;
     try {
       await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
@@ -487,12 +617,7 @@ export default function CourtPipeWorkspace() {
       <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
         <Clock className="w-3.5 h-3.5 shrink-0" />
         <span>
-          {g.start_time
-            ? new Date(g.start_time).toLocaleTimeString('pt-BR', {
-                hour: '2-digit',
-                minute: '2-digit',
-              })
-            : g.status_label}
+          {g.start_time ? formatTimeBR(g.start_time) : g.status_label}
         </span>
       </span>
     );
@@ -803,10 +928,7 @@ export default function CourtPipeWorkspace() {
                   </div>
                   <div className="mt-1 text-xs text-slate-400">
                     {fetchedAt
-                      ? `Atualizado às ${new Date(fetchedAt).toLocaleTimeString(
-                          'pt-BR',
-                          { hour: '2-digit', minute: '2-digit' }
-                        )}`
+                      ? `Atualizado às ${formatTimeBR(fetchedAt)}`
                       : 'Aguardando consulta'}
                   </div>
                 </div>
@@ -847,7 +969,9 @@ export default function CourtPipeWorkspace() {
                   <div className="mt-1 text-xs text-slate-400">
                     {mismatchCount > 0
                       ? 'score_mismatch detectado'
-                      : 'Nenhuma divergência matemática'}
+                      : unverifiableCount > 0
+                        ? `${unverifiableCount} não verificável(is)`
+                        : 'Nenhuma divergência detectada'}
                   </div>
                 </div>
               </div>
@@ -865,6 +989,38 @@ export default function CourtPipeWorkspace() {
                       setDiscoverError(null);
                       setCollectError(null);
                     }}
+                    className="text-slate-500 hover:text-slate-900 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : null}
+
+              {/* Batch completion summary (persists after the stream ends) */}
+              {collectSummary ? (
+                <div
+                  className={`rounded-lg p-4 flex items-start justify-between gap-4 text-xs ${
+                    collectSummary.errorCount > 0
+                      ? 'bg-amber-50 border border-amber-200 text-[#B45309]'
+                      : 'bg-emerald-50 border border-emerald-200 text-[#15803D]'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5">
+                    {collectSummary.errorCount > 0 ? (
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span>
+                      Coleta concluída: {collectSummary.collectedCount} partida(s)
+                      {collectSummary.errorCount > 0
+                        ? `, ${collectSummary.errorCount} erro(s).`
+                        : ' sem erros.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCollectSummary(null)}
                     className="text-slate-500 hover:text-slate-900 cursor-pointer"
                   >
                     <X className="w-4 h-4" />
@@ -918,6 +1074,7 @@ export default function CourtPipeWorkspace() {
                       <button
                         type="button"
                         onClick={() => setOnlyWithOdds((v) => !v)}
+                        title="A lista usa apenas hasBets/hasOdds como sinal. Totais reais aparecem após coletar."
                         className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           onlyWithOdds
                             ? 'bg-[#EA580C]/10 border-[#EA580C] text-[#9A3412]'
@@ -998,6 +1155,12 @@ export default function CourtPipeWorkspace() {
                       ) : null}
                     </div>
                   </div>
+
+                  {selectionNotice ? (
+                    <div className="px-4 pb-2 text-xs text-[#B45309]">
+                      {selectionNotice}
+                    </div>
+                  ) : null}
 
                   {/* Secondary Status Filter & Active Count Row */}
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
@@ -1118,8 +1281,11 @@ export default function CourtPipeWorkspace() {
                           <th className="py-2.5 px-3 text-right font-mono">
                             Placar
                           </th>
-                          <th className="py-2.5 px-3 text-right font-mono">
-                            Total O/U
+                          <th
+                            className="py-2.5 px-3 text-right font-mono"
+                            title="A descoberta não retorna odds; o total aparece após coletar a partida."
+                          >
+                            Total O/U*
                           </th>
                           <th className="py-2.5 pl-3 pr-4 text-right">
                             Pipeline
@@ -1240,6 +1406,12 @@ export default function CourtPipeWorkspace() {
                                         <AlertTriangle className="w-3.5 h-3.5" />
                                         Divergência
                                       </span>
+                                    ) : collected.integrity_status ===
+                                      'unverifiable' ? (
+                                      <span className="inline-flex items-center gap-1 text-[#B45309] font-medium">
+                                        <AlertTriangle className="w-3.5 h-3.5" />
+                                        Não verificado
+                                      </span>
                                     ) : (
                                       <span className="inline-flex items-center gap-1 text-[#15803D] font-medium">
                                         <ShieldCheck className="w-3.5 h-3.5" />
@@ -1274,7 +1446,14 @@ export default function CourtPipeWorkspace() {
               snapshot={inspectedGameId ? snapshotMap[inspectedGameId] ?? null : null}
               rawPayload={inspectedGameId ? rawMap[inspectedGameId] ?? null : null}
               isLoading={isInspectingSingle}
+              recorded={
+                inspectedGameId
+                  ? recordedSnapshotsMap[inspectedGameId] ?? {}
+                  : {}
+              }
               onRefreshGame={(id) => handleInspectGame(id, true)}
+              onRecordSnapshot={handleRecordSnapshot}
+              onResetSnapshots={handleResetSnapshots}
               onSendToAiParser={(raw) => {
                 setParserSeedJson(JSON.stringify(raw, null, 2));
                 setActiveTab('parser');
