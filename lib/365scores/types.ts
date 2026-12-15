@@ -37,6 +37,8 @@ export interface NormalizedTeamStats {
   boxscore_volume: BoxscoreVolume;
   reconstructed_points: number | null;
   score_mismatch: boolean;
+  /** Diferença exata (reconstruído - oficial), ex: -3 ou -6. */
+  score_delta?: number | null;
   /** Onde o volume foi obtido (estatísticas do time ou soma dos jogadores). */
   boxscore_source?: BoxscoreSource;
   /** true quando o volume cobre todos os pontos oficiais do time. */
@@ -84,8 +86,11 @@ export interface NormalizedBasketballGame {
   integrity_details: {
     home_official: number | null;
     home_reconstructed: number | null;
+    home_delta?: number | null;
     away_official: number | null;
     away_reconstructed: number | null;
+    away_delta?: number | null;
+    integrity_codes?: string[];
     home_boxscore_source?: BoxscoreSource;
     away_boxscore_source?: BoxscoreSource;
     home_boxscore_complete?: boolean;

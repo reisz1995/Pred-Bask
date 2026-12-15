@@ -2,10 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   extractPlayByPlayFeedUrl,
   fetchBasketballGameDetail,
+  fetchBasketballGameOdds,
   fetchPlayByPlay,
+  mergeBetsIntoRawPayload,
   sleep,
 } from '@/lib/365scores/collector';
-import { normalizeGamePayload } from '@/lib/365scores/normalizer';
+import { mapStatus, normalizeGamePayload } from '@/lib/365scores/normalizer';
+import { validateSnapshotIntegrity } from '@/lib/365scores/sanitizer';
+import { fetchCompetitionStandings } from '@/lib/365scores/season-context';
 import { buildSnapshotDocument } from '@/lib/365scores/snapshot';
 import type { NormalizedBasketballGame } from '@/lib/365scores/types';
 import {
@@ -23,17 +27,12 @@ import {
 // Lotes de até 40 jogos + PBP podem passar do limite padrão da função.
 export const maxDuration = 300;
 
-/**
- * Busca play-by-play apenas para jogos ao vivo. É o caso em que o snapshot
- * de Q4 é relevante; jogos encerrados/agendados não precisam do custo extra.
- */
-async function fetchLivePlayByPlay(
-  normalized: NormalizedBasketballGame,
-  raw: Record<string, unknown>
-): Promise<Record<string, unknown> | null> {
-  if (normalized.status !== 'live') return null;
-  const feedUrl = extractPlayByPlayFeedUrl(raw);
-  return feedUrl ? fetchPlayByPlay(feedUrl) : null;
+function isLiveRawGame(raw: Record<string, unknown>): boolean {
+  const rawGame =
+    raw.game && typeof raw.game === 'object' && !Array.isArray(raw.game)
+      ? (raw.game as Record<string, unknown>)
+      : raw;
+  return mapStatus(rawGame).status === 'live';
 }
 
 function parseGamesMeta(raw: unknown, allowedIds: Set<number>): BatchGameHint[] {
@@ -161,6 +160,21 @@ export async function POST(req: NextRequest) {
           const batchOddsCtx = await prepareBatchOddsContext(gamesMeta);
 
           const collected: NormalizedBasketballGame[] = [];
+          const standingsCache = new Map<
+            number,
+            Promise<Record<string, unknown> | null>
+          >();
+          const getCachedStandings = (compId: number | null) => {
+            if (!compId || !Number.isFinite(compId) || compId <= 0) {
+              return Promise.resolve(null);
+            }
+            let cached = standingsCache.get(compId);
+            if (!cached) {
+              cached = fetchCompetitionStandings(compId);
+              standingsCache.set(compId, cached);
+            }
+            return cached;
+          };
           let errorCount = 0;
 
           for (let i = 0; i < uniqueIds.length; i++) {
@@ -175,8 +189,41 @@ export async function POST(req: NextRequest) {
             });
 
             try {
-              const raw = await fetchBasketballGameDetail(gameId);
-              const normalized = normalizeGamePayload(raw);
+              // Fetch síncrono paralelo de detalhes/boxscore e odds no mesmo timestamp
+              let [rawDetail, betsPayload] = await Promise.all([
+                fetchBasketballGameDetail(gameId),
+                fetchBasketballGameOdds(gameId),
+              ]);
+
+              let raw = mergeBetsIntoRawPayload(rawDetail, betsPayload);
+              let normalized = normalizeGamePayload(raw);
+
+              if (normalized.status === 'live' && normalized.score_mismatch) {
+                await sleep(300);
+                const [retryDetail, retryBets] = await Promise.all([
+                  fetchBasketballGameDetail(gameId),
+                  fetchBasketballGameOdds(gameId),
+                ]);
+                const retryRaw = mergeBetsIntoRawPayload(
+                  retryDetail,
+                  retryBets ?? betsPayload
+                );
+                const retryNormalized = normalizeGamePayload(retryRaw);
+                if (!retryNormalized.score_mismatch) {
+                  rawDetail = retryDetail;
+                  betsPayload = retryBets;
+                  raw = retryRaw;
+                  normalized = retryNormalized;
+                }
+              }
+
+              const feedUrl = extractPlayByPlayFeedUrl(rawDetail);
+              const [pbpPayload, standingsPayload] = await Promise.all([
+                isLiveRawGame(rawDetail) && feedUrl
+                  ? fetchPlayByPlay(feedUrl)
+                  : Promise.resolve(null),
+                getCachedStandings(normalized.competition_id),
+              ]);
 
               const matchedTotals = findOddsForNormalizedGame(batchOddsCtx, {
                 competitionName: normalized.competition_name,
@@ -200,8 +247,13 @@ export async function POST(req: NextRequest) {
                 };
               }
 
-              const pbpPayload = await fetchLivePlayByPlay(normalized, raw);
-              const snapshot = buildSnapshotDocument(normalized, raw, pbpPayload);
+              const snapshot = buildSnapshotDocument(
+                normalized,
+                raw,
+                pbpPayload,
+                standingsPayload
+              );
+              const integrityGate = validateSnapshotIntegrity(snapshot);
               collected.push(normalized);
 
               sendEvent('progress', {
@@ -211,6 +263,7 @@ export async function POST(req: NextRequest) {
                 status: 'done',
                 game: normalized,
                 snapshot,
+                integrityGate,
                 raw,
               });
             } catch (err) {

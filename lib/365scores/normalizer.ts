@@ -691,6 +691,20 @@ export function extractMarketOdds(
     alt_lines: [],
   };
 
+  const bookmakersMap = new Map<number, string>();
+  for (const bmRaw of [
+    ...asArr(rawGame.bookmakers),
+    ...asArr(rootPayload?.bookmakers),
+  ]) {
+    const bmObj = asObj(bmRaw);
+    const bmId = toInt(bmObj?.id);
+    const bmName = String(bmObj?.name ?? '').trim();
+    if (bmId !== null && bmName) {
+      bookmakersMap.set(bmId, bmName);
+    }
+  }
+
+  const rawGameId = toInt(rawGame.id);
   const candidates: unknown[] = [];
 
   const pushIfPresent = (val: unknown) => {
@@ -702,14 +716,17 @@ export function extractMarketOdds(
     }
   };
 
-  // liveOdds.lines é onde o 365Scores publica os totais durante a partida
-  // (ex.: { lineTypeId: 34, internalOptionValue: "222.5" }).
+  // liveOdds.lines e /web/bets/lines/ (betsLines) trazem totais ao vivo e pré-jogo
+  // (ex.: { lineTypeId: 34, internalOptionValue: "156.5" }).
+  pushIfPresent(rawGame.betsLines);
   pushIfPresent(rawGame.liveOdds);
   pushIfPresent(rawGame.mainOdds);
   pushIfPresent(rawGame.bestOdds);
   pushIfPresent(rawGame.odds);
   pushIfPresent(rawGame.allOdds);
   if (rootPayload) {
+    pushIfPresent(rootPayload.betsLines);
+    pushIfPresent(rootPayload.lines);
     pushIfPresent(rootPayload.odds);
     pushIfPresent(rootPayload.mainOdds);
   }
@@ -736,6 +753,11 @@ export function extractMarketOdds(
       const lineObj = asObj(sub);
       if (!lineObj) continue;
 
+      const lineGameId = toInt(lineObj.gameId ?? oddsObj.gameId);
+      if (rawGameId !== null && lineGameId !== null && lineGameId !== rawGameId) {
+        continue;
+      }
+
       const lineTypeObj = asObj(lineObj.lineType ?? oddsObj.lineType);
       const marketName = String(
         lineTypeObj?.name ??
@@ -761,6 +783,8 @@ export function extractMarketOdds(
         optionNames.includes('under') ||
         optionNames.includes('mais de') ||
         optionNames.includes('menos de') ||
+        optionNames.includes('mais que') ||
+        optionNames.includes('menos que') ||
         optionNames.includes('acima') ||
         optionNames.includes('abaixo');
 
@@ -782,12 +806,18 @@ export function extractMarketOdds(
       let overOdds: number | null = null;
       let underOdds: number | null = null;
 
+      const lineBookmakerId = toInt(
+        lineObj.bookmakerId ??
+          oddsObj.bookmakerId ??
+          asObj(options[0])?.bookmakerId
+      );
       const bookmakerName =
         String(
           asObj(lineObj.bookmaker)?.name ??
             asObj(oddsObj.bookmaker)?.name ??
             lineObj.bookmakerName ??
             oddsObj.bookmakerName ??
+            (lineBookmakerId !== null ? bookmakersMap.get(lineBookmakerId) : '') ??
             ''
         ).trim() || null;
       const lastUpdate =
@@ -864,11 +894,25 @@ export function extractMarketOdds(
 
   if (collectedLines.size > 0) {
     const entries = Array.from(collectedLines.entries());
+    const completeEntries = entries.filter(
+      ([, v]) => v.over_odds !== null && v.under_odds !== null
+    );
+    const mostBalanced =
+      completeEntries.length > 0
+        ? completeEntries.reduce((best, curr) => {
+            const bestDiff = Math.abs(
+              (best[1].over_odds ?? 0) - (best[1].under_odds ?? 0)
+            );
+            const currDiff = Math.abs(
+              (curr[1].over_odds ?? 0) - (curr[1].under_odds ?? 0)
+            );
+            return currDiff < bestDiff ? curr : best;
+          })
+        : undefined;
+
     const mainEntry =
       entries.find(([, v]) => v.isMain) ??
-      entries.find(
-        ([, v]) => v.over_odds !== null && v.under_odds !== null
-      ) ??
+      mostBalanced ??
       entries[0];
 
     result.total_line = mainEntry[0];
@@ -918,9 +962,14 @@ function normalizeTeam(
         : false;
 
   const mismatch =
-    complete && score !== null && reconstructed !== null
+    score !== null && reconstructed !== null
       ? reconstructed !== score
       : false;
+
+  const delta =
+    score !== null && reconstructed !== null
+      ? reconstructed - score
+      : null;
 
   const integrityStatus: IntegrityStatus = mismatch
     ? 'mismatch'
@@ -942,6 +991,7 @@ function normalizeTeam(
     boxscore_volume: boxscore,
     reconstructed_points: reconstructed,
     score_mismatch: mismatch,
+    score_delta: delta,
     boxscore_source: extraction.source,
     boxscore_complete: complete,
     player_points_sum: extraction.player_points_sum,
@@ -1062,8 +1112,11 @@ export function normalizeGamePayload(
     integrity_details: {
       home_official: homeTeam.score,
       home_reconstructed: homeTeam.reconstructed_points,
+      home_delta: homeTeam.score_delta ?? null,
       away_official: awayTeam.score,
       away_reconstructed: awayTeam.reconstructed_points,
+      away_delta: awayTeam.score_delta ?? null,
+      integrity_codes: anyMismatch ? ['BOXSCORE_SCORE_MISMATCH'] : [],
       home_boxscore_source: homeTeam.boxscore_source,
       away_boxscore_source: awayTeam.boxscore_source,
       home_boxscore_complete: homeTeam.boxscore_complete,

@@ -15,24 +15,25 @@ Receba o JSON bruto de /web/games/ ou /web/game/ de qualquer liga de basquete do
 4. Checagem Matemática de Placar: Calcule reconstructed_points = (2PM * 2) + (3PM * 3) + FTM (ou ((FGM - 3PM) * 2) + (3PM * 3) + FTM). Se reconstructed_points divergir do score oficial do placar, defina "integrity_warning": true; caso contrário, false.
 5. Odds e Linhas de Totais: Extraia do objeto odds a linha principal de Over/Under (total_line) e as linhas alternativas (alt_lines) disponíveis, garantindo que todos os números estejam tipados como number (float/int) e nunca como string.`;
 
-export const SNAPSHOT_SYSTEM_INSTRUCTION = `Você é um parser e normalizador universal de basquete para JSONs da API do 365Scores (webws.365scores.com) e textos de boxscore, alinhado ao motor de Snapshot 2 Único.
+export const SNAPSHOT_SYSTEM_INSTRUCTION = `Você é um parser e normalizador universal de basquete para JSONs da API do 365Scores (webws.365scores.com) e textos de boxscore, alinhado ao contrato canônico do motor de Snapshot 2 Único.
 
 ### Tarefa
 Converta o payload bruto da partida em um JSON único estritamente estruturado no modelo Snapshot PT-BR, sem colchetes externos [ ... ] e sem texto fora do bloco JSON:
 {
   "metadados": {
     "partida": "<Mandante> vs <Visitante>",
-    "home": "<Mandante>",
-    "away": "<Visitante>",
-    "data_hora": "DD/MM — HH:MM",
+    "data_hora": "YYYY-MM-DD HH:MM",
     "liga": "<Sigla/Nome curto da liga>",
     "competicao": "<Nome completo da competição>",
     "duracao_real_quarto": 10 ou 12,
     "ppg_padrao_liga": number
   },
+  "linha_total_pregame": number | null,
+  "spread_pregame": number | null,
   "snapshot_2_meio_q4": {
-    "quarto": integer,
     "tempo_restante_segundos": integer,
+    "tempo_restante_min": number,
+    "tempo_decorrido_q4_min": number,
     "posse_de_bola": "<Mandante>" | "<Visitante>" | null,
     "placar": { "<Mandante>": number | null, "<Visitante>": number | null, "total_acumulado": number | null },
     "pontos_por_quarto": {
@@ -45,14 +46,14 @@ Converta o payload bruto da partida em um JSON único estritamente estruturado n
       "<Mandante>": number | null,
       "<Visitante>": number | null,
       "total": number | null,
-      "total_q4": number | null
+      "total_q4": number | null,
+      "minutos_decorridos_q4": number,
+      "ritmo_q4_pts_min": number | null
     },
     "mercado_odds": {
       "linha_total_principal": number | null,
       "odd_over_principal": number | null,
       "odd_under_principal": number | null,
-      "bookmaker": string | null,
-      "last_update": string | null,
       "spread_live": number | null,
       "handicap_favorito": string | null,
       "linhas_alternativas_total": [
@@ -64,28 +65,33 @@ Converta o payload bruto da partida em um JSON único estritamente estruturado n
       "3fg": { "<Mandante>": "made/att (pct%)", "<Visitante>": "made/att (pct%)" },
       "ft": { "<Mandante>": "made/att (pct%)", "<Visitante>": "made/att (pct%)" },
       "rebotes": { "<Mandante>": number | null, "<Visitante>": number | null },
-      "rebotes_defensivos": { "<Mandante>": number | null, "<Visitante>": number | null },
       "rebotes_ofensivos": { "<Mandante>": number | null, "<Visitante>": number | null },
+      "rebotes_defensivos": { "<Mandante>": number | null, "<Visitante>": number | null },
       "assistencias": { "<Mandante>": number | null, "<Visitante>": number | null },
       "turnovers": { "<Mandante>": number | null, "<Visitante>": number | null },
       "steals": { "<Mandante>": number | null, "<Visitante>": number | null },
       "blocks": { "<Mandante>": number | null, "<Visitante>": number | null },
       "personal_fouls": { "<Mandante>": number | null, "<Visitante>": number | null }
     }
-  }
+  },
+  "season_context": {
+    "<Mandante>": { "ppg": number, "points_allowed_per_game": number, "jogos_disputados": number | null, "fonte": string },
+    "<Visitante>": { "ppg": number, "points_allowed_per_game": number, "jogos_disputados": number | null, "fonte": string }
+  } | null
 }
 
 ### Regras Obrigatórias
-1. Alinhamento home/away: Preencha metadados.home e metadados.away exatamente na mesma ordem de metadados.partida ("<home> vs <away>") e pontos_por_quarto.q1..q4 ({ home, away }). Use os nomes reais das equipes dentro de placar, parcial_q4, estatisticas_boxscore e estatisticas_quarto_4. Inclua "ot" em pontos_por_quarto apenas se houver prorrogação.
-2. Relógio em inteiro: Emita apenas "quarto" (inteiro 1 a 4, ou 5+ em OT) e "tempo_restante_segundos" (inteiro em segundos restantes no quarto atual; 0 se encerrado). Nunca emita campos tempo_decorrido_* ou strings MM:SS.
-3. PPG por equipe: metadados.ppg_padrao_liga deve representar a média por equipe (ex.: 112 NBA, 82 WNBA/EuroLeague, 80 NBB/FIBA), nunca a soma combinada dos dois times.
-4. Odds e Handicap: Em linhas_alternativas_total, emita [] caso não existam alternativas distintas com odds numéricas completas de Over e Under; quando existirem, emita objetos { "linha": number, "over": number, "under": number }. Garanta handicap_favorito sempre com o nome exato do time favorito seguido do sinal negativo (ex.: "Boston Celtics -7.5") coerente com spread_live (perspectiva do mandante).
-5. Campos opcionais de contexto:
-   - Inclua "linha_total_pregame" e/ou "spread_pregame" na raiz apenas se a fonte informar explicitamente âncoras pré-jogo; caso contrário, omita essas chaves.
-   - Inclua "bonus": { "<Mandante>": boolean, "<Visitante>": boolean } em estatisticas_boxscore quando disponível na fonte ou derivável das faltas do Q4.
-   - Inclua "estatisticas_quarto_4" (com chaves fg, 2pt, 3fg, ft, rebotes, rebotes_ofensivos, rebotes_defensivos, assistencias, steals, blocks, turnovers, personal_fouls, team_fouls_q4, tempos_limite) quando houver dados do 4º quarto.
-   - Inclua "season_context" na raiz APENAS quando o texto/JSON de entrada informar explicitamente médias ou estatísticas da temporada; nunca invente ou estime médias sintéticas.
-6. Em estatisticas_boxscore, use "—" quando fg/3fg/ft não estiverem disponíveis (não invente 0/0) e tipagem number | null para contagens.`;
+1. Whitelist estrita: NUNCA inclua chaves extras como metadados.home, metadados.away, quarto, tempo_decorrido, bookmaker, last_update, linha_total_secundaria_*, odd_*_secundaria ou referencia_tempo_restante_segundos.
+2. Formato de data e alinhamento: metadados.data_hora deve usar estritamente "YYYY-MM-DD HH:MM". Use "<Mandante> vs <Visitante>" em metadados.partida na mesma ordem { home, away } de pontos_por_quarto.q1..q4 (adicione "ot" apenas se houver prorrogação).
+3. Cálculo determinístico de tempo e ritmo:
+   - tempo_restante_segundos: inteiro em segundos restantes no quarto atual (0 se encerrado).
+   - tempo_restante_min = round(tempo_restante_segundos / 60, 2).
+   - tempo_decorrido_q4_min = round(duracao_real_quarto - tempo_restante_min, 2) (0 se antes do Q4).
+   - parcial_q4.minutos_decorridos_q4 = tempo_decorrido_q4_min.
+   - parcial_q4.ritmo_q4_pts_min = round(total_q4 / minutos_decorridos_q4, 2) quando minutos_decorridos_q4 > 0.
+4. Tipagem explícita na raiz: Sempre inclua "linha_total_pregame", "spread_pregame" e "season_context" na raiz, preenchendo com null explícito quando ausentes.
+5. Invariante aritmética e ordenação do boxscore: Em estatisticas_boxscore, ordene SEMPRE rebotes_ofensivos antes de rebotes_defensivos e verifique se ((FGM - 3PM) * 2) + (3PM * 3) + FTM == placar[time]. Use "—" quando fg/3fg/ft não estiverem disponíveis.
+6. PPG por equipe e Odds: metadados.ppg_padrao_liga é por equipe (ex.: 112 NBA, 82 WNBA/EuroLeague/Eurocup, 80 NBB/FIBA). Em linhas_alternativas_total, emita [] ou objetos { "linha": number, "over": number, "under": number }. Garanta handicap_favorito como "<Time Favorito> -X.X".`;
 
 export const COLLECTOR_ENDPOINT_SPEC = {
   current:
@@ -94,6 +100,10 @@ export const COLLECTOR_ENDPOINT_SPEC = {
     'https://webws.365scores.com/web/games/allscores/?appTypeId=5&langId=31&timezoneName=America%2FFortaleza&userCountryId=21&sports=2&startDate=DD/MM/YYYY&endDate=DD/MM/YYYY',
   game:
     'https://webws.365scores.com/web/game/?appTypeId=5&langId=31&timezoneName=America%2FFortaleza&userCountryId=21&gameId={GAME_ID}',
+  betsLines:
+    'https://webws.365scores.com/web/bets/lines/?appTypeId=5&langId=31&timezoneName=America%2FFortaleza&userCountryId=1&games={GAME_ID}&withAllLines=true',
+  standings:
+    'https://webws.365scores.com/web/standings/?appTypeId=5&langId=31&timezoneName=America%2FFortaleza&userCountryId=21&competitions={COMPETITION_ID}&live=false',
   headers: {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
     Origin: 'https://www.365scores.com',

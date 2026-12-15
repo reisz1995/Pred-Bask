@@ -1,6 +1,10 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  sanitizeAndValidateSnapshot,
+  type IntegrityGateReport,
+} from '@/lib/365scores/sanitizer';
+import {
   PARSER_SYSTEM_INSTRUCTION,
   SNAPSHOT_SYSTEM_INSTRUCTION,
 } from '@/lib/prompts/templates';
@@ -221,7 +225,7 @@ export async function POST(req: NextRequest) {
       format === 'snapshot_ptbr'
         ? await getAiClient().models.generateContent({
             model: GEMINI_MODEL,
-            contents: `Converta o seguinte payload bruto para o formato Snapshot PT-BR exato (com chaves metadados e snapshot_2_meio_q4 usando os nomes reais dos times, relógio inteiro e season_context apenas se informado na fonte):\n\n${jsonString}`,
+            contents: `Converta o seguinte payload bruto para o formato canônico Snapshot PT-BR exato (com metadados.data_hora em YYYY-MM-DD HH:MM, sem metadados.home/away, sem quarto/bookmaker/last_update, com tempo_restante_min, tempo_decorrido_q4_min, ritmo_q4_pts_min e linha_total_pregame/spread_pregame/season_context explícitos na raiz):\n\n${jsonString}`,
             config: {
               systemInstruction: SNAPSHOT_SYSTEM_INSTRUCTION,
               responseMimeType: 'application/json',
@@ -300,6 +304,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    let finalParsed: unknown = parsed;
+    let integrityGate: IntegrityGateReport | null = null;
+
     if (format === 'snapshot_ptbr') {
       const hasShape =
         parsed.metadados &&
@@ -316,13 +323,18 @@ export async function POST(req: NextRequest) {
           { status: 502 }
         );
       }
+
+      const sanitized = sanitizeAndValidateSnapshot(parsed);
+      finalParsed = sanitized.document;
+      integrityGate = sanitized.report;
     }
 
     const percentageKeys =
       format === 'nba_volume' ? findPercentageKeys(parsed) : [];
 
     return NextResponse.json({
-      parsed,
+      parsed: finalParsed,
+      integrityGate,
       audit: {
         model: GEMINI_MODEL,
         format,

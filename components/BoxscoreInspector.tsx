@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { BoxscoreVolume, NormalizedBasketballGame } from '@/lib/365scores/types';
+import { validateSnapshotIntegrity } from '@/lib/365scores/sanitizer';
 import {
   composeSnapshotDocument,
   type RecordedSnapshots,
@@ -147,6 +148,10 @@ export default function BoxscoreInspector({
         ),
         spread_pregame: parseOptionalAnchor(pregameAnchors.spread_pregame),
       })
+    : null;
+
+  const integrityGate = composedSnapshotDoc
+    ? validateSnapshotIntegrity(composedSnapshotDoc)
     : null;
 
   const jsonToDisplay =
@@ -404,77 +409,116 @@ export default function BoxscoreInspector({
           <div className="flex items-start justify-between gap-4">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Auditoria Matemática de Placar
+                Gate de Integridade Aritmética Pré-Motor
               </h3>
               <p className="mt-1 text-xs text-slate-500">
-                Fórmula: (2PM × 2) + (3PM × 3) + FTM = Pontos Reconstruídos
+                Fórmula: ((FGM - 3PM) × 2) + (3PM × 3) + FTM = Placar
               </p>
             </div>
-            {game.score_mismatch ? (
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#B91C1C]">
+            {game.score_mismatch || integrityGate?.status === 'ENTRADA_BLOQUEADA' ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B91C1C]">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
-                score_mismatch: true
+                ENTRADA BLOQUEADA · BOXSCORE_SCORE_MISMATCH
+              </span>
+            ) : integrityGate?.status === 'UNVERIFIABLE' ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#B45309]">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                Não verificável (boxscore parcial)
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#15803D]">
                 <ShieldCheck className="w-4 h-4 shrink-0" />
-                score_mismatch: false
+                Gate Aritmético: PASS
               </span>
             )}
           </div>
 
           <div className="mt-4 divide-y divide-slate-100 border-t border-slate-100 text-sm">
-            <div className="py-3 flex items-center justify-between gap-4">
-              <span className="text-slate-700 font-medium truncate">
-                {game.home_team.name}
-              </span>
-              <div className="flex items-center gap-4 font-mono tabular-nums text-xs">
-                <span className="text-slate-500">
-                  Oficial:{' '}
-                  <strong className="text-slate-900">
-                    {fmtVal(game.home_team.score)}
-                  </strong>
+            {[
+              {
+                name: game.home_team.name,
+                official:
+                  integrityGate?.home.official ?? game.home_team.score,
+                reconstructed:
+                  integrityGate?.home.reconstructed ??
+                  game.home_team.reconstructed_points,
+                delta:
+                  integrityGate?.home.delta ?? game.home_team.score_delta ?? null,
+                mismatch:
+                  integrityGate?.home.mismatch ?? game.home_team.score_mismatch,
+              },
+              {
+                name: game.away_team.name,
+                official:
+                  integrityGate?.away.official ?? game.away_team.score,
+                reconstructed:
+                  integrityGate?.away.reconstructed ??
+                  game.away_team.reconstructed_points,
+                delta:
+                  integrityGate?.away.delta ?? game.away_team.score_delta ?? null,
+                mismatch:
+                  integrityGate?.away.mismatch ?? game.away_team.score_mismatch,
+              },
+            ].map((row) => (
+              <div
+                key={row.name}
+                className="py-3 flex items-center justify-between gap-4"
+              >
+                <span className="text-slate-700 font-medium truncate">
+                  {row.name}
                 </span>
-                <span className="text-slate-500">
-                  Reconstruído:{' '}
-                  <strong
-                    className={
-                      game.home_team.score_mismatch
-                        ? 'text-[#B91C1C]'
-                        : 'text-[#15803D]'
-                    }
-                  >
-                    {fmtVal(game.home_team.reconstructed_points)}
-                  </strong>
-                </span>
+                <div className="flex items-center gap-4 font-mono tabular-nums text-xs">
+                  <span className="text-slate-500">
+                    Oficial:{' '}
+                    <strong className="text-slate-900">
+                      {fmtVal(row.official)}
+                    </strong>
+                  </span>
+                  <span className="text-slate-500">
+                    Reconstruído:{' '}
+                    <strong
+                      className={
+                        row.mismatch ? 'text-[#B91C1C]' : 'text-[#15803D]'
+                      }
+                    >
+                      {fmtVal(row.reconstructed)}
+                    </strong>
+                  </span>
+                  {row.delta !== null && row.delta !== 0 ? (
+                    <span className="font-semibold text-[#B91C1C]">
+                      Δ {row.delta > 0 ? `+${row.delta}` : row.delta}
+                    </span>
+                  ) : null}
+                </div>
               </div>
-            </div>
-            <div className="py-3 flex items-center justify-between gap-4">
-              <span className="text-slate-700 font-medium truncate">
-                {game.away_team.name}
-              </span>
-              <div className="flex items-center gap-4 font-mono tabular-nums text-xs">
-                <span className="text-slate-500">
-                  Oficial:{' '}
-                  <strong className="text-slate-900">
-                    {fmtVal(game.away_team.score)}
-                  </strong>
-                </span>
-                <span className="text-slate-500">
-                  Reconstruído:{' '}
-                  <strong
-                    className={
-                      game.away_team.score_mismatch
-                        ? 'text-[#B91C1C]'
-                        : 'text-[#15803D]'
-                    }
-                  >
-                    {fmtVal(game.away_team.reconstructed_points)}
-                  </strong>
-                </span>
-              </div>
-            </div>
+            ))}
           </div>
+
+          {composedSnapshotDoc ? (
+            <div className="mt-3 pt-3 border-t border-slate-100 text-xs">
+              {composedSnapshotDoc.season_context ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
+                  <span className="font-medium text-[#15803D]">
+                    season_context ativo (shot_quality OK)
+                  </span>
+                  <span className="font-mono tabular-nums text-[11px] text-slate-500">
+                    {game.home_team.short_name}{' '}
+                    {composedSnapshotDoc.season_context[game.home_team.name]?.ppg ?? '—'}/
+                    {composedSnapshotDoc.season_context[game.home_team.name]
+                      ?.points_allowed_per_game ?? '—'}{' '}
+                    · {game.away_team.short_name}{' '}
+                    {composedSnapshotDoc.season_context[game.away_team.name]?.ppg ?? '—'}/
+                    {composedSnapshotDoc.season_context[game.away_team.name]
+                      ?.points_allowed_per_game ?? '—'}
+                  </span>
+                </div>
+              ) : (
+                <div className="text-[#B45309] font-medium">
+                  SEASON_CONTEXT_MISSING_FALLBACK (80 PPG fallback)
+                </div>
+              )}
+            </div>
+          ) : null}
         </section>
 
         {/* Market Odds */}
@@ -596,7 +640,7 @@ export default function BoxscoreInspector({
                       </button>
                     ) : (
                       <span className="text-[11px] text-slate-400">
-                        Omitidas do JSON quando vazias
+                        Tipadas como null na raiz quando vazias
                       </span>
                     )}
                   </div>

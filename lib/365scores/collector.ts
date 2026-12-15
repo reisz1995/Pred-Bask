@@ -95,6 +95,10 @@ export function buildGameDetailsUrl(gameId: number): string {
   return `${BASE_URL}/game/?appTypeId=5&langId=31&timezoneName=America%2FFortaleza&userCountryId=21&gameId=${gameId}`;
 }
 
+export function buildBetLinesUrl(gameId: number, userCountryId = 1): string {
+  return `${BASE_URL}/bets/lines/?appTypeId=5&langId=31&timezoneName=America%2FFortaleza&userCountryId=${userCountryId}&games=${gameId}&withAllLines=true`;
+}
+
 export async function fetchCurrentBasketballGames() {
   const url = buildCurrentGamesUrl();
   return fetch365Json<Record<string, unknown>>(url);
@@ -111,6 +115,74 @@ export async function fetchBasketballGamesByDateRange(
 export async function fetchBasketballGameDetail(gameId: number) {
   const url = buildGameDetailsUrl(gameId);
   return fetch365Json<Record<string, unknown>>(url);
+}
+
+export function shouldFetchBetLines(
+  raw: Record<string, unknown> | null | undefined
+): boolean {
+  const rawGame =
+    raw?.game && typeof raw.game === 'object'
+      ? (raw.game as Record<string, unknown>)
+      : raw;
+  if (!rawGame || typeof rawGame !== 'object') return false;
+  if (rawGame.hasBets === true) return true;
+  return Array.isArray(rawGame.lineTypesIds) && rawGame.lineTypesIds.length > 0;
+}
+
+/**
+ * Busca linhas de odds (Total, Spread, Moneyline) no endpoint /web/bets/lines/.
+ * Tenta userCountryId=1 (Bet365) primeiro e faz fallback para userCountryId=21 (365Scores)
+ * caso o mercado não esteja disponível no primeiro catálogo.
+ */
+export async function fetchBasketballGameOdds(
+  gameId: number
+): Promise<Record<string, unknown> | null> {
+  for (const countryId of [1, 21]) {
+    try {
+      const payload = await fetch365Json<Record<string, unknown>>(
+        buildBetLinesUrl(gameId, countryId),
+        { timeoutMs: 4500, maxRetries: 0 }
+      );
+      const lines = Array.isArray(payload?.lines) ? payload.lines : [];
+      if (lines.length > 0) {
+        return payload;
+      }
+    } catch {
+      // Falha silenciosa: não interrompe coleta do boxscore/estatísticas.
+    }
+  }
+  return null;
+}
+
+export function mergeBetsIntoRawPayload(
+  raw: Record<string, unknown>,
+  betsPayload: Record<string, unknown> | null
+): Record<string, unknown> {
+  if (!betsPayload) return raw;
+  const lines = Array.isArray(betsPayload.lines) ? betsPayload.lines : [];
+  const bookmakers = Array.isArray(betsPayload.bookmakers)
+    ? betsPayload.bookmakers
+    : [];
+  if (lines.length === 0) return raw;
+
+  const rawGame =
+    raw.game && typeof raw.game === 'object' && !Array.isArray(raw.game)
+      ? (raw.game as Record<string, unknown>)
+      : null;
+
+  return {
+    ...raw,
+    bookmakers: bookmakers.length > 0 ? bookmakers : raw.bookmakers,
+    betsLines: lines,
+    ...(rawGame
+      ? {
+          game: {
+            ...rawGame,
+            betsLines: lines,
+          },
+        }
+      : {}),
+  };
 }
 
 function is365ScoresHost(hostname: string): boolean {

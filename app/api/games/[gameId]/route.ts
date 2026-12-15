@@ -2,9 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   extractPlayByPlayFeedUrl,
   fetchBasketballGameDetail,
+  fetchBasketballGameOdds,
   fetchPlayByPlay,
+  mergeBetsIntoRawPayload,
+  shouldFetchBetLines,
+  sleep,
 } from '@/lib/365scores/collector';
 import { normalizeGamePayload } from '@/lib/365scores/normalizer';
+import { validateSnapshotIntegrity } from '@/lib/365scores/sanitizer';
+import { fetchCompetitionStandings } from '@/lib/365scores/season-context';
 import { buildSnapshotDocument } from '@/lib/365scores/snapshot';
 import {
   consumeRateLimit,
@@ -53,21 +59,57 @@ export async function GET(
       );
     }
 
-    const raw = await fetchBasketballGameDetail(gameId);
-    const normalized = normalizeGamePayload(raw);
+    // Fetch síncrono paralelo de detalhes/boxscore e odds no mesmo timestamp (delta_t ~ 0).
+    let [rawDetail, betsPayload] = await Promise.all([
+      fetchBasketballGameDetail(gameId),
+      fetchBasketballGameOdds(gameId),
+    ]);
 
-    let pbpPayload: Record<string, unknown> | null = null;
-    const feedUrl = extractPlayByPlayFeedUrl(raw);
-
-    if (feedUrl) {
-      pbpPayload = await fetchPlayByPlay(feedUrl);
+    if (!betsPayload && shouldFetchBetLines(rawDetail)) {
+      betsPayload = await fetchBasketballGameOdds(gameId);
     }
 
-    const snapshot = buildSnapshotDocument(normalized, raw, pbpPayload);
+    let raw = mergeBetsIntoRawPayload(rawDetail, betsPayload);
+    let normalized = normalizeGamePayload(raw);
+
+    // Se houver dessincronização ao vivo entre placar e arremessos, tenta 1 re-fetch síncrono.
+    if (normalized.status === 'live' && normalized.score_mismatch) {
+      await sleep(350);
+      const [retryDetail, retryBets] = await Promise.all([
+        fetchBasketballGameDetail(gameId),
+        fetchBasketballGameOdds(gameId),
+      ]);
+      const retryRaw = mergeBetsIntoRawPayload(
+        retryDetail,
+        retryBets ?? betsPayload
+      );
+      const retryNormalized = normalizeGamePayload(retryRaw);
+      if (!retryNormalized.score_mismatch) {
+        rawDetail = retryDetail;
+        raw = retryRaw;
+        normalized = retryNormalized;
+      }
+    }
+
+    const feedUrl = extractPlayByPlayFeedUrl(rawDetail);
+
+    const [pbpPayload, standingsPayload] = await Promise.all([
+      feedUrl ? fetchPlayByPlay(feedUrl) : Promise.resolve(null),
+      fetchCompetitionStandings(normalized.competition_id),
+    ]);
+
+    const snapshot = buildSnapshotDocument(
+      normalized,
+      raw,
+      pbpPayload,
+      standingsPayload
+    );
+    const integrityGate = validateSnapshotIntegrity(snapshot);
 
     return NextResponse.json({
       normalized,
       snapshot,
+      integrityGate,
       raw,
       fetchedAt: new Date().toISOString(),
     });

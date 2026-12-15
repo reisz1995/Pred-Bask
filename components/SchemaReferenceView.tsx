@@ -123,6 +123,66 @@ export default function SchemaReferenceView() {
           </div>
 
           <div className="border border-slate-200 rounded-md p-4">
+            <div className="flex items-center justify-between gap-4">
+              <span className="text-xs font-semibold text-slate-900">
+                Linhas de Odds, Totais Alternativos e Spread (bets/lines)
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopy('betsLines', COLLECTOR_ENDPOINT_SPEC.betsLines)
+                }
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                {copiedId === 'betsLines' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                    Copiado
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copiar URL
+                  </>
+                )}
+              </button>
+            </div>
+            <p className="mt-2 font-mono text-xs text-slate-700 break-all bg-slate-50 p-2.5 rounded">
+              GET {COLLECTOR_ENDPOINT_SPEC.betsLines}
+            </p>
+          </div>
+
+          <div className="border border-slate-200 rounded-md p-4">
+            <div className="flex items-center justify-between gap-4">
+              <span className="text-xs font-semibold text-slate-900">
+                Classificação e Médias da Temporada (season_context)
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopy('standings', COLLECTOR_ENDPOINT_SPEC.standings)
+                }
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                {copiedId === 'standings' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                    Copiado
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copiar URL
+                  </>
+                )}
+              </button>
+            </div>
+            <p className="mt-2 font-mono text-xs text-slate-700 break-all bg-slate-50 p-2.5 rounded">
+              GET {COLLECTOR_ENDPOINT_SPEC.standings}
+            </p>
+          </div>
+
+          <div className="border border-slate-200 rounded-md p-4">
             <span className="text-xs font-semibold text-slate-900">
               Cabeçalhos HTTP Obrigatórios
             </span>

@@ -1507,9 +1507,23 @@ export default function CourtPipeWorkspace() {
                                 <div className="inline-flex items-center gap-3">
                                   {collected ? (
                                     collected.score_mismatch ? (
-                                      <span className="inline-flex items-center gap-1 text-[#B91C1C] font-medium">
+                                      <span
+                                        title={`BOXSCORE_SCORE_MISMATCH: ${collected.home_team.short_name} Δ=${collected.integrity_details.home_delta ?? 0}, ${collected.away_team.short_name} Δ=${collected.integrity_details.away_delta ?? 0}`}
+                                        className="inline-flex items-center gap-1 text-[#B91C1C] font-medium"
+                                      >
                                         <AlertTriangle className="w-3.5 h-3.5" />
-                                        Divergência
+                                        Bloqueado (Δ{' '}
+                                        {[
+                                          collected.integrity_details.home_delta,
+                                          collected.integrity_details.away_delta,
+                                        ]
+                                          .filter(
+                                            (d): d is number =>
+                                              typeof d === 'number' && d !== 0
+                                          )
+                                          .map((d) => (d > 0 ? `+${d}` : String(d)))
+                                          .join('/') || '≠'}
+                                        )
                                       </span>
                                     ) : collected.integrity_status ===
                                       'unverifiable' ? (

@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import type { IntegrityGateReport } from '@/lib/365scores/sanitizer';
 import { SAMPLE_365_RAW_GAME } from '@/lib/prompts/templates';
 import { getApiAuthHeaders } from '@/lib/api-client-auth';
 
@@ -37,6 +38,8 @@ export default function UniversalParserView({
   const [parsedOutput, setParsedOutput] = useState<Record<string, unknown> | null>(
     null
   );
+  const [integrityGate, setIntegrityGate] =
+    useState<IntegrityGateReport | null>(null);
   const [audit, setAudit] = useState<ParserAudit | null>(null);
   const [isRunning, setIsRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,6 +61,7 @@ export default function UniversalParserView({
 
       const data = (await res.json()) as {
         parsed?: Record<string, unknown>;
+        integrityGate?: IntegrityGateReport | null;
         audit?: ParserAudit;
         error?: string;
       };
@@ -67,6 +71,7 @@ export default function UniversalParserView({
       }
 
       setParsedOutput(data.parsed ?? null);
+      setIntegrityGate(data.integrityGate ?? null);
       setAudit(data.audit ?? null);
     } catch (err) {
       setError(
@@ -148,6 +153,7 @@ export default function UniversalParserView({
               onClick={() => {
                 setRawInput('');
                 setParsedOutput(null);
+                setIntegrityGate(null);
                 setAudit(null);
                 setError(null);
               }}
@@ -226,7 +232,34 @@ export default function UniversalParserView({
                   ) : null}
                 </div>
               ) : null}
-              {integrityWarning !== null ? (
+              {integrityGate ? (
+                <span
+                  className={`inline-flex items-center gap-1 text-xs font-medium ${
+                    integrityGate.status === 'ENTRADA_BLOQUEADA'
+                      ? 'text-[#B91C1C]'
+                      : integrityGate.status === 'UNVERIFIABLE'
+                        ? 'text-[#B45309]'
+                        : 'text-[#15803D]'
+                  }`}
+                >
+                  {integrityGate.status === 'ENTRADA_BLOQUEADA' ? (
+                    <>
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      BOXSCORE_SCORE_MISMATCH
+                    </>
+                  ) : integrityGate.status === 'UNVERIFIABLE' ? (
+                    <>
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      Boxscore parcial
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Gate: PASS
+                    </>
+                  )}
+                </span>
+              ) : integrityWarning !== null ? (
                 <span
                   className={`inline-flex items-center gap-1 text-xs font-medium ${
                     integrityWarning ? 'text-[#B91C1C]' : 'text-[#15803D]'
