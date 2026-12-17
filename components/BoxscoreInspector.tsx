@@ -20,6 +20,8 @@ import {
   type SnapshotDocument,
   type SnapshotPayload,
 } from '@/lib/365scores/snapshot';
+import type { FavoriteGame } from '@/types/favorite';
+import { FavoriteButton } from './FavoriteButton';
 
 export interface PregameAnchorInputs {
   linha_total_pregame: string;
@@ -49,6 +51,8 @@ interface BoxscoreInspectorProps {
   ) => void;
   onResetSnapshots: (gameId: number) => void;
   onSendToAiParser: (raw: unknown) => void;
+  isFavorite?: boolean;
+  onToggleFavorite?: (game: FavoriteGame) => void | Promise<void>;
 }
 
 /** A gravação de snapshots só faz sentido durante o 4º quarto ao vivo. */
@@ -104,6 +108,8 @@ export default function BoxscoreInspector({
   onRecordSnapshot,
   onResetSnapshots,
   onSendToAiParser,
+  isFavorite = false,
+  onToggleFavorite,
 }: BoxscoreInspectorProps) {
   const [jsonMode, setJsonMode] = useState<'snapshot' | 'normalized' | 'raw'>(
     'snapshot'
@@ -248,6 +254,58 @@ export default function BoxscoreInspector({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {onToggleFavorite ? (
+              <FavoriteButton
+                game={{
+                  gameId: String(game.game_id),
+                  league: game.competition_name,
+                  country: game.country,
+                  format: game.period_format,
+                  homeTeam: game.home_team.name,
+                  awayTeam: game.away_team.name,
+                  status: game.status,
+                  lastScore:
+                    game.home_team.score !== null &&
+                    game.away_team.score !== null
+                      ? {
+                          home: game.home_team.score,
+                          away: game.away_team.score,
+                        }
+                      : null,
+                  preGameTotal:
+                    parseOptionalAnchor(pregameAnchors.linha_total_pregame) ??
+                    null,
+                  preGameSpread:
+                    parseOptionalAnchor(pregameAnchors.spread_pregame) ?? null,
+                  snapshots: {
+                    q4Start: gameRec.snapshot_1_inicio_q4
+                      ? {
+                          capturedAt: new Date().toISOString(),
+                          clock: game.clock ?? undefined,
+                          payload:
+                            gameRec.snapshot_1_inicio_q4 as unknown as Record<
+                              string,
+                              unknown
+                            >,
+                        }
+                      : null,
+                    q4Mid: gameRec.snapshot_2_meio_q4
+                      ? {
+                          capturedAt: new Date().toISOString(),
+                          clock: game.clock ?? undefined,
+                          payload:
+                            gameRec.snapshot_2_meio_q4 as unknown as Record<
+                              string,
+                              unknown
+                            >,
+                        }
+                      : null,
+                  },
+                }}
+                active={isFavorite}
+                onToggle={onToggleFavorite}
+              />
+            ) : null}
             <button
               type="button"
               onClick={() => onRefreshGame(game.game_id)}

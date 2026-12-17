@@ -12,6 +12,8 @@ import {
   Copy,
   Download,
   Eye,
+  LogIn,
+  LogOut,
   Menu,
   Play,
   Radio,
@@ -19,6 +21,7 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Star,
   X,
 } from 'lucide-react';
 import type {
@@ -31,12 +34,16 @@ import {
   composeSnapshotDocument,
   type RecordedSnapshots,
   type SnapshotDocument,
+  type SnapshotPayload,
 } from '@/lib/365scores/snapshot';
 import { getApiAuthHeaders } from '@/lib/api-client-auth';
+import { useFavorites } from '@/hooks/useFavorites';
+import type { FavoriteGame } from '@/types/favorite';
 import BoxscoreInspector, {
   parseOptionalAnchor,
   type PregameAnchorInputs,
 } from './BoxscoreInspector';
+import { FavoriteButton } from './FavoriteButton';
 import SchemaReferenceView from './SchemaReferenceView';
 import UniversalParserView from './UniversalParserView';
 
@@ -277,7 +284,23 @@ export default function CourtPipeWorkspace() {
   const [onlyWithStats, setOnlyWithStats] = useState<boolean>(true);
   const [onlyWithOdds, setOnlyWithOdds] = useState<boolean>(false);
   const [onlyWithPbp, setOnlyWithPbp] = useState<boolean>(false);
+  const [onlyFavorites, setOnlyFavorites] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  const {
+    user,
+    authReady,
+    signInWithGoogle,
+    signOut,
+    favorites,
+    error: favoritesError,
+    clearError: clearFavoritesError,
+    isFavorite,
+    toggleFavorite,
+    setAnchorsDebounced,
+    setSnapshot,
+    clearSnapshots,
+  } = useFavorites();
 
   // Selection & Batch collection state
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
@@ -404,6 +427,52 @@ export default function CourtPipeWorkspace() {
     };
   }, []);
 
+  // Derived hydration from Firestore favorites merged with active local edits.
+  const effectivePregameAnchorsMap = useMemo(() => {
+    const merged: Record<number, PregameAnchorInputs> = {
+      ...pregameAnchorsMap,
+    };
+    for (const fav of favorites) {
+      const numId = Number(fav.gameId);
+      if (!Number.isFinite(numId)) continue;
+      if (merged[numId] !== undefined) continue;
+      if (fav.preGameTotal != null || fav.preGameSpread != null) {
+        merged[numId] = {
+          linha_total_pregame:
+            fav.preGameTotal != null ? String(fav.preGameTotal) : '',
+          spread_pregame:
+            fav.preGameSpread != null ? String(fav.preGameSpread) : '',
+        };
+      }
+    }
+    return merged;
+  }, [favorites, pregameAnchorsMap]);
+
+  const effectiveRecordedSnapshotsMap = useMemo(() => {
+    const merged: Record<number, RecordedSnapshots> = {
+      ...recordedSnapshotsMap,
+    };
+    for (const fav of favorites) {
+      const numId = Number(fav.gameId);
+      if (!Number.isFinite(numId)) continue;
+      const local = merged[numId];
+      const q4Start = fav.snapshots?.q4Start?.payload as
+        | SnapshotPayload
+        | undefined;
+      const q4Mid = fav.snapshots?.q4Mid?.payload as
+        | SnapshotPayload
+        | undefined;
+
+      if (q4Start || q4Mid) {
+        merged[numId] = {
+          snapshot_1_inicio_q4: local?.snapshot_1_inicio_q4 ?? q4Start,
+          snapshot_2_meio_q4: local?.snapshot_2_meio_q4 ?? q4Mid,
+        };
+      }
+    }
+    return merged;
+  }, [favorites, recordedSnapshotsMap]);
+
   const proGames = useMemo(
     () =>
       games.filter(
@@ -515,6 +584,9 @@ export default function CourtPipeWorkspace() {
           const group = getGameStatusGroup(g, collectedMap[g.game_id]);
           if (group !== quarterFilter) return false;
         }
+        if (onlyFavorites && !isFavorite(g.game_id)) {
+          return false;
+        }
         if (q) {
           const hay = `${g.competition_name} ${g.country} ${g.home_name} ${g.away_name}`.toLowerCase();
           if (!hay.includes(q)) return false;
@@ -551,6 +623,8 @@ export default function CourtPipeWorkspace() {
     statusFilter,
     quarterFilter,
     statusSortOrder,
+    onlyFavorites,
+    isFavorite,
     searchQuery,
     collectedMap,
   ]);
@@ -831,6 +905,15 @@ export default function CourtPipeWorkspace() {
         [slot]: payload,
       },
     }));
+    if (isFavorite(gameId)) {
+      const targetSlot =
+        slot === 'snapshot_1_inicio_q4' ? 'q4Start' : 'q4Mid';
+      void setSnapshot(gameId, targetSlot, {
+        capturedAt: new Date().toISOString(),
+        clock: collectedMap[gameId]?.clock ?? undefined,
+        payload: payload as unknown as Record<string, unknown>,
+      });
+    }
   };
 
   const handleResetSnapshots = (gameId: number) => {
@@ -839,6 +922,9 @@ export default function CourtPipeWorkspace() {
       delete next[gameId];
       return next;
     });
+    if (isFavorite(gameId)) {
+      void clearSnapshots(gameId);
+    }
   };
 
   const handleChangePregameAnchors = (
@@ -849,14 +935,67 @@ export default function CourtPipeWorkspace() {
       ...prev,
       [gameId]: next,
     }));
+    if (isFavorite(gameId)) {
+      setAnchorsDebounced(
+        gameId,
+        parseOptionalAnchor(next.linha_total_pregame) ?? null,
+        parseOptionalAnchor(next.spread_pregame) ?? null
+      );
+    }
+  };
+
+  const buildFavoriteFromSummary = (g: DiscoveredGameSummary): FavoriteGame => {
+    const collected = collectedMap[g.game_id];
+    const anchors = effectivePregameAnchorsMap[g.game_id];
+    const rec = effectiveRecordedSnapshotsMap[g.game_id];
+    const preTotal = parseOptionalAnchor(anchors?.linha_total_pregame ?? '');
+    const preSpread = parseOptionalAnchor(anchors?.spread_pregame ?? '');
+
+    return {
+      gameId: String(g.game_id),
+      league: g.competition_name,
+      country: g.country,
+      format: g.period_format,
+      homeTeam: g.home_name,
+      awayTeam: g.away_name,
+      status: g.status,
+      lastScore:
+        g.home_score !== null && g.away_score !== null
+          ? { home: g.home_score, away: g.away_score }
+          : null,
+      preGameTotal: preTotal ?? null,
+      preGameSpread: preSpread ?? null,
+      snapshots: {
+        q4Start: rec?.snapshot_1_inicio_q4
+          ? {
+              capturedAt: new Date().toISOString(),
+              clock: collected?.clock ?? g.clock ?? undefined,
+              payload: rec.snapshot_1_inicio_q4 as unknown as Record<
+                string,
+                unknown
+              >,
+            }
+          : null,
+        q4Mid: rec?.snapshot_2_meio_q4
+          ? {
+              capturedAt: new Date().toISOString(),
+              clock: collected?.clock ?? g.clock ?? undefined,
+              payload: rec.snapshot_2_meio_q4 as unknown as Record<
+                string,
+                unknown
+              >,
+            }
+          : null,
+      },
+    };
   };
 
   const buildComposedSnapshotById = useCallback(
     (gameId: number): SnapshotDocument | null => {
       const snap = snapshotMap[gameId];
       if (!snap) return null;
-      const rec = recordedSnapshotsMap[gameId];
-      const anchors = pregameAnchorsMap[gameId];
+      const rec = effectiveRecordedSnapshotsMap[gameId];
+      const anchors = effectivePregameAnchorsMap[gameId];
       return composeSnapshotDocument(snap, rec, {
         linha_total_pregame: parseOptionalAnchor(
           anchors?.linha_total_pregame ?? ''
@@ -864,7 +1003,7 @@ export default function CourtPipeWorkspace() {
         spread_pregame: parseOptionalAnchor(anchors?.spread_pregame ?? ''),
       });
     },
-    [snapshotMap, recordedSnapshotsMap, pregameAnchorsMap]
+    [snapshotMap, effectiveRecordedSnapshotsMap, effectivePregameAnchorsMap]
   );
 
   const collectedSnapshotIds = useMemo(
@@ -1336,17 +1475,18 @@ export default function CourtPipeWorkspace() {
               </div>
 
               {/* Error Banner */}
-              {discoverError || collectError ? (
+              {discoverError || collectError || favoritesError ? (
                 <div className="bg-red-50 border border-red-200 rounded-lg p-4 flex items-start justify-between gap-4 text-xs text-[#B91C1C]">
                   <div className="flex items-start gap-2.5">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{discoverError || collectError}</span>
+                    <span>{discoverError || collectError || favoritesError}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => {
                       setDiscoverError(null);
                       setCollectError(null);
+                      clearFavoritesError();
                     }}
                     className="text-slate-500 hover:text-slate-900 cursor-pointer"
                   >
@@ -1454,6 +1594,51 @@ export default function CourtPipeWorkspace() {
                       >
                         Com Play-by-Play
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setOnlyFavorites((prev) => !prev)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          onlyFavorites
+                            ? 'bg-[#EA580C]/10 border-[#EA580C] text-[#9A3412]'
+                            : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <Star
+                          className="w-3.5 h-3.5 text-[#EA580C]"
+                          fill={onlyFavorites ? 'currentColor' : 'none'}
+                        />
+                        <span>Favoritos</span>
+                        <span className="font-mono tabular-nums">
+                          ({favorites.length})
+                        </span>
+                      </button>
+
+                      {authReady ? (
+                        user ? (
+                          <button
+                            type="button"
+                            onClick={() => void signOut()}
+                            title={`Conectado como ${user.email ?? user.displayName ?? 'usuário'} · Clique para sair`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <span className="truncate max-w-[120px]">
+                              {user.displayName || user.email || 'Conta Google'}
+                            </span>
+                            <LogOut className="w-3.5 h-3.5 text-slate-400" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void signInWithGoogle()}
+                            title="Entrar com Google para salvar e sincronizar favoritos na nuvem"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <LogIn className="w-3.5 h-3.5 text-slate-500" />
+                            <span>Entrar Google</span>
+                          </button>
+                        )
+                      ) : null}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -1670,13 +1855,16 @@ export default function CourtPipeWorkspace() {
                       Nenhuma partida encontrada para os filtros atuais
                     </h3>
                     <p className="text-xs text-slate-500 max-w-md mx-auto">
-                      {onlyWithStats || onlyWithOdds || onlyWithPbp
-                        ? 'Nenhuma partida no recorte atual possui a combinação selecionada de Estatísticas, Odds ou Play-by-Play.'
-                        : 'Ajuste o filtro de status ou selecione outra data no painel lateral para consultar o endpoint /web/games/allscores/.'}
+                      {onlyFavorites
+                        ? 'Nenhuma partida favoritada corresponde aos filtros ou data atual.'
+                        : onlyWithStats || onlyWithOdds || onlyWithPbp
+                          ? 'Nenhuma partida no recorte atual possui a combinação selecionada de Estatísticas, Odds ou Play-by-Play.'
+                          : 'Ajuste o filtro de status ou selecione outra data no painel lateral para consultar o endpoint /web/games/allscores/.'}
                     </p>
                     {onlyWithStats ||
                     onlyWithOdds ||
                     onlyWithPbp ||
+                    onlyFavorites ||
                     statusFilter !== 'all' ||
                     quarterFilter !== 'all' ||
                     selectedCompetitionId !== null ||
@@ -1687,6 +1875,7 @@ export default function CourtPipeWorkspace() {
                           setOnlyWithStats(false);
                           setOnlyWithOdds(false);
                           setOnlyWithPbp(false);
+                          setOnlyFavorites(false);
                           setStatusFilter('all');
                           setQuarterFilter('all');
                           setSelectedCompetitionId(null);
@@ -1934,6 +2123,11 @@ export default function CourtPipeWorkspace() {
                                       )}
                                     </button>
                                   ) : null}
+                                  <FavoriteButton
+                                    game={buildFavoriteFromSummary(g)}
+                                    active={isFavorite(g.game_id)}
+                                    onToggle={toggleFavorite}
+                                  />
                                   <button
                                     type="button"
                                     onClick={() => handleInspectGame(g.game_id)}
@@ -1966,12 +2160,12 @@ export default function CourtPipeWorkspace() {
               isLoading={isInspectingSingle}
               recorded={
                 inspectedGameId
-                  ? recordedSnapshotsMap[inspectedGameId] ?? {}
+                  ? effectiveRecordedSnapshotsMap[inspectedGameId] ?? {}
                   : {}
               }
               pregameAnchors={
                 inspectedGameId
-                  ? pregameAnchorsMap[inspectedGameId] ?? {
+                  ? effectivePregameAnchorsMap[inspectedGameId] ?? {
                       linha_total_pregame: '',
                       spread_pregame: '',
                     }
@@ -1981,6 +2175,10 @@ export default function CourtPipeWorkspace() {
               onRefreshGame={(id) => handleInspectGame(id, true)}
               onRecordSnapshot={handleRecordSnapshot}
               onResetSnapshots={handleResetSnapshots}
+              isFavorite={
+                inspectedGameId ? isFavorite(inspectedGameId) : false
+              }
+              onToggleFavorite={toggleFavorite}
               onSendToAiParser={(raw) => {
                 setParserSeedJson(JSON.stringify(raw, null, 2));
                 setActiveTab('parser');

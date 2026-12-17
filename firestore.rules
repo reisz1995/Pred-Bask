@@ -1,0 +1,140 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key) {
+      return !(key in data) || data[key] == null || (data[key] is number);
+    }
+
+    function isValidLastScore(data) {
+      return !('lastScore' in data) || data.lastScore == null || (
+        data.lastScore is map
+        && data.lastScore.keys().hasAll(['home', 'away'])
+        && data.lastScore.keys().hasOnly(['home', 'away'])
+        && data.lastScore.home is number
+        && data.lastScore.away is number
+      );
+    }
+
+    function isValidSnapshotSlot(slotData) {
+      return slotData == null || (
+        slotData is map
+        && slotData.keys().hasAll(['capturedAt', 'payload'])
+        && slotData.keys().hasOnly(['capturedAt', 'clock', 'payload'])
+        && slotData.capturedAt is string
+        && slotData.capturedAt.size() >= 1
+        && slotData.capturedAt.size() <= 64
+        && isOptionalString(slotData, 'clock', 24)
+        && slotData.payload is map
+        && slotData.payload.keys().size() <= 40
+      );
+    }
+
+    function isValidSnapshotsMap(data) {
+      return !('snapshots' in data) || data.snapshots == null || (
+        data.snapshots is map
+        && data.snapshots.keys().hasOnly(['q4Start', 'q4Mid'])
+        && (!('q4Start' in data.snapshots) || isValidSnapshotSlot(data.snapshots.q4Start))
+        && (!('q4Mid' in data.snapshots) || isValidSnapshotSlot(data.snapshots.q4Mid))
+      );
+    }
+
+    function isValidFavoriteGame(data, gameId) {
+      return data.keys().hasAll([
+          'gameId', 'league', 'format', 'homeTeam', 'awayTeam', 'status', 'addedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'gameId', 'league', 'country', 'format',
+          'homeTeam', 'awayTeam', 'status', 'lastScore',
+          'preGameTotal', 'preGameSpread', 'snapshots',
+          'notes', 'addedAt', 'updatedAt'
+        ])
+        && data.gameId is string
+        && data.gameId == gameId
+        && data.gameId.size() >= 1
+        && data.gameId.size() <= 64
+        && data.league is string
+        && data.league.size() >= 1
+        && data.league.size() <= 120
+        && isOptionalString(data, 'country', 80)
+        && data.format is string
+        && data.format.size() >= 1
+        && data.format.size() <= 20
+        && data.homeTeam is string
+        && data.homeTeam.size() >= 1
+        && data.homeTeam.size() <= 120
+        && data.awayTeam is string
+        && data.awayTeam.size() >= 1
+        && data.awayTeam.size() <= 120
+        && data.status in ['live', 'finished', 'scheduled', 'postponed', 'unknown']
+        && isValidLastScore(data)
+        && isOptionalNumber(data, 'preGameTotal')
+        && isOptionalNumber(data, 'preGameSpread')
+        && isValidSnapshotsMap(data)
+        && isOptionalString(data, 'notes', 2000);
+    }
+
+    match /users/{userId}/favorites/{gameId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(gameId);
+      allow list: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(gameId)
+        && isValidFavoriteGame(incoming(), gameId)
+        && incoming().addedAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(gameId)
+        && isValidFavoriteGame(incoming(), gameId)
+        && incoming().gameId == existing().gameId
+        && incoming().addedAt == existing().addedAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['preGameTotal', 'preGameSpread', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['snapshots', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['league', 'country', 'format', 'homeTeam', 'awayTeam', 'status', 'lastScore', 'notes', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(gameId);
+    }
+  }
+}

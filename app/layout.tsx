@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import { Plus_Jakarta_Sans, DM_Sans, JetBrains_Mono } from 'next/font/google';
+import { FirebaseErrorBoundary } from '@/components/FirebaseErrorBoundary';
+import { FirebaseProvider } from '@/components/FirebaseProvider';
 import './globals.css';
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -55,8 +57,11 @@ export default function RootLayout({
         className="bg-[#F8FAFC] text-[#0F172A] antialiased selection:bg-[#EA580C]/15 selection:text-[#9A3412]"
         suppressHydrationWarning
       >
-        {children}
+        <FirebaseErrorBoundary>
+          <FirebaseProvider>{children}</FirebaseProvider>
+        </FirebaseErrorBoundary>
       </body>
     </html>
   );
 }
+

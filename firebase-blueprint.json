@@ -1,0 +1,125 @@
+{
+  "entities": {
+    "FavoriteSnapshot": {
+      "title": "FavoriteSnapshot",
+      "description": "Captured Q4 quarter snapshot (q4Start or q4Mid) for a favorited basketball game.",
+      "type": "object",
+      "properties": {
+        "capturedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp when the snapshot was captured.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "clock": {
+          "type": "string",
+          "description": "Optional game clock string at capture time (e.g., 04:12).",
+          "maxLength": 24
+        },
+        "payload": {
+          "type": "object",
+          "description": "Structured SnapshotPayload object matching Pred/Bask model input."
+        }
+      },
+      "required": ["capturedAt", "payload"]
+    },
+    "FavoriteGame": {
+      "title": "FavoriteGame",
+      "description": "User-saved favorite basketball game with live score summary, pre-game anchors, and Q4 snapshots.",
+      "type": "object",
+      "properties": {
+        "gameId": {
+          "type": "string",
+          "description": "365Scores game identifier matching document ID.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "league": {
+          "type": "string",
+          "description": "Competition or league name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "country": {
+          "type": "string",
+          "description": "Optional competition country or region.",
+          "maxLength": 80
+        },
+        "format": {
+          "type": "string",
+          "description": "Game period format (e.g., 4x10, 4x12, 2x20).",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "homeTeam": {
+          "type": "string",
+          "description": "Home team display name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "awayTeam": {
+          "type": "string",
+          "description": "Away team display name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["live", "finished", "scheduled", "postponed", "unknown"],
+          "description": "Normalized match lifecycle status."
+        },
+        "lastScore": {
+          "type": "object",
+          "description": "Optional latest scoreboard totals ({ home, away })."
+        },
+        "preGameTotal": {
+          "type": "number",
+          "description": "Optional manual pre-game Over/Under total anchor."
+        },
+        "preGameSpread": {
+          "type": "number",
+          "description": "Optional manual pre-game handicap spread anchor."
+        },
+        "snapshots": {
+          "type": "object",
+          "description": "Captured Q4 snapshots map containing optional q4Start and q4Mid slots."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional analyst notes for the favorited match.",
+          "maxLength": 2000
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when favorite was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        }
+      },
+      "required": [
+        "gameId",
+        "league",
+        "format",
+        "homeTeam",
+        "awayTeam",
+        "status",
+        "addedAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/favorites/{gameId}": {
+      "schema": {
+        "$ref": "#/entities/FavoriteGame"
+      },
+      "description": "User-scoped watchlist of favorited basketball matches, pre-game anchors, and Q4 snapshots."
+    }
+  }
+}
