@@ -9,6 +9,7 @@ import type {
   NormalizedTeamStats,
   QuarterScores,
 } from './types';
+import { isProfessionalBasketballLeague } from './leagues';
 
 type RawObj = Record<string, unknown>;
 
@@ -1143,7 +1144,10 @@ export function extractDiscoveryFrom365(payload: Record<string, unknown>): {
   }
 
   const compsArr = asArr(payload.competitions);
-  const compMetaMap = new Map<number, { name: string; country: string }>();
+  const compMetaMap = new Map<
+    number,
+    { name: string; country: string; nameForUrl: string }
+  >();
   for (const c of compsArr) {
     const obj = asObj(c);
     const id = toInt(obj?.id);
@@ -1154,6 +1158,7 @@ export function extractDiscoveryFrom365(payload: Record<string, unknown>): {
         country:
           (cCountryId !== null ? countryMap.get(cCountryId) : undefined) ??
           'Internacional',
+        nameForUrl: String(obj?.nameForURL ?? ''),
       });
     }
   }
@@ -1183,6 +1188,10 @@ export function extractDiscoveryFrom365(payload: Record<string, unknown>): {
       (countryId !== null ? countryMap.get(countryId) : undefined) ??
       compMeta?.country ??
       'Internacional';
+    const isProfessional = isProfessionalBasketballLeague(
+      competitionName,
+      compMeta?.nameForUrl
+    );
 
     const { status, status_label } = mapStatus(g);
     const periodFormat = inferPeriodFormat(competitionName);
@@ -1202,6 +1211,7 @@ export function extractDiscoveryFrom365(payload: Record<string, unknown>): {
       competition_id: compId,
       competition_name: competitionName,
       country,
+      is_professional: isProfessional,
       start_time: g.startTime ? String(g.startTime) : null,
       status,
       status_label,
@@ -1236,6 +1246,7 @@ export function extractDiscoveryFrom365(payload: Record<string, unknown>): {
           name: competitionName,
           country,
           game_count: 1,
+          is_professional: isProfessional,
         });
       }
     }

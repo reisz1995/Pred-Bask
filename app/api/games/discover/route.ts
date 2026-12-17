@@ -68,9 +68,16 @@ export async function GET(req: NextRequest) {
       rawPayload = await fetchCurrentBasketballGames();
     }
 
+    const onlyPro = searchParams.get('onlyPro') !== 'false';
     const { games, competitions } = extractDiscoveryFrom365(rawPayload);
 
-    let filteredGames = games;
+    let filteredCompetitions = onlyPro
+      ? competitions.filter((c) => c.is_professional !== false)
+      : competitions;
+    let filteredGames = onlyPro
+      ? games.filter((g) => g.is_professional !== false)
+      : games;
+
     if (compFilterParam) {
       const allowedIds = new Set(
         compFilterParam
@@ -79,8 +86,11 @@ export async function GET(req: NextRequest) {
           .filter((n) => Number.isFinite(n))
       );
       if (allowedIds.size > 0) {
-        filteredGames = games.filter(
+        filteredGames = filteredGames.filter(
           (g) => g.competition_id !== null && allowedIds.has(g.competition_id)
+        );
+        filteredCompetitions = filteredCompetitions.filter((c) =>
+          allowedIds.has(c.id)
         );
       }
     }
@@ -88,7 +98,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       sourceUrl,
       fetchedAt: new Date().toISOString(),
-      competitions,
+      competitions: filteredCompetitions,
       games: filteredGames,
       totalCount: filteredGames.length,
     });

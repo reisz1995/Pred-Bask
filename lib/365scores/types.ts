@@ -106,6 +106,7 @@ export interface DiscoveredCompetition {
   name: string;
   country: string;
   game_count: number;
+  is_professional?: boolean;
 }
 
 export interface DiscoveredGameSummary {
@@ -113,6 +114,7 @@ export interface DiscoveredGameSummary {
   competition_id: number | null;
   competition_name: string;
   country: string;
+  is_professional?: boolean;
   start_time: string | null;
   status: 'scheduled' | 'live' | 'finished' | 'postponed' | 'unknown';
   status_label: string;
