@@ -2038,10 +2038,35 @@ export default function CourtPipeWorkspace() {
                                   PBP
                                 </span>
                               </td>
-                              <td className="px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
-                                {g.away_score !== null && g.home_score !== null
-                                  ? `${g.away_score} - ${g.home_score}`
-                                  : '—'}
+                              <td className="px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                                {(() => {
+                                  const awayScore =
+                                    collected?.away_team.score ?? g.away_score;
+                                  const homeScore =
+                                    collected?.home_team.score ?? g.home_score;
+                                  if (
+                                    typeof awayScore === 'number' &&
+                                    Number.isFinite(awayScore) &&
+                                    typeof homeScore === 'number' &&
+                                    Number.isFinite(homeScore)
+                                  ) {
+                                    return (
+                                      <div>
+                                        <div className="font-semibold text-slate-900">
+                                          {awayScore} x {homeScore}
+                                        </div>
+                                        <div className="text-[11px] font-medium text-slate-500">
+                                          Total {awayScore + homeScore} pts
+                                        </div>
+                                      </div>
+                                    );
+                                  }
+                                  return (
+                                    <span className="font-semibold text-slate-900">
+                                      —
+                                    </span>
+                                  );
+                                })()}
                               </td>
                               <td className="px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                                 {(() => {

@@ -457,6 +457,60 @@ export default function BoxscoreInspector({
                 </td>
               </tr>
             </tbody>
+            {(() => {
+              const homeScore = game.home_team.score;
+              const awayScore = game.away_team.score;
+              const hasCombinedScore =
+                typeof homeScore === 'number' &&
+                Number.isFinite(homeScore) &&
+                typeof awayScore === 'number' &&
+                Number.isFinite(awayScore);
+              const sumQuarter = (
+                q: keyof typeof game.home_team.quarter_scores
+              ) => {
+                const h = game.home_team.quarter_scores[q];
+                const a = game.away_team.quarter_scores[q];
+                return typeof h === 'number' &&
+                  Number.isFinite(h) &&
+                  typeof a === 'number' &&
+                  Number.isFinite(a)
+                  ? String(h + a)
+                  : '—';
+              };
+
+              return (
+                <tfoot>
+                  <tr className="border-t border-slate-200 bg-slate-50/70 h-11">
+                    <td className="py-2 pr-4 text-xs font-semibold text-slate-700 whitespace-nowrap">
+                      Total do Placar
+                      {hasCombinedScore ? (
+                        <span className="ml-2 font-mono font-normal text-slate-500">
+                          ({homeScore} x {awayScore})
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums text-xs font-medium text-slate-600">
+                      {sumQuarter('Q1')}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums text-xs font-medium text-slate-600">
+                      {sumQuarter('Q2')}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums text-xs font-medium text-slate-600">
+                      {sumQuarter('Q3')}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums text-xs font-medium text-slate-600">
+                      {sumQuarter('Q4')}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums text-xs font-medium text-slate-500">
+                      {sumQuarter('OT')}
+                    </td>
+                    <td className="py-2 pl-4 text-right font-mono tabular-nums font-semibold text-base text-[#EA580C] whitespace-nowrap">
+                      {hasCombinedScore ? `${homeScore + awayScore} pts` : '—'}
+                    </td>
+                  </tr>
+                </tfoot>
+              );
+            })()}
           </table>
         </div>
       </section>
