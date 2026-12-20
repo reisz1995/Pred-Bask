@@ -296,6 +296,7 @@ export default function CourtPipeWorkspace({
   const {
     user,
     authReady,
+    isSigningIn,
     signInWithGoogle,
     signOut,
     favorites,
@@ -1636,12 +1637,13 @@ export default function CourtPipeWorkspace({
                         ) : (
                           <button
                             type="button"
+                            disabled={isSigningIn}
                             onClick={() => void signInWithGoogle()}
                             title="Entrar com Google para salvar e sincronizar favoritos na nuvem"
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:text-slate-900 disabled:opacity-50 disabled:cursor-wait transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             <LogIn className="w-3.5 h-3.5 text-slate-500" />
-                            <span>Entrar Google</span>
+                            <span>{isSigningIn ? 'Entrando...' : 'Entrar Google'}</span>
                           </button>
                         )
                       ) : null}

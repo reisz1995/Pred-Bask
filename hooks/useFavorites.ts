@@ -19,7 +19,15 @@ interface FavoritesSyncState {
 }
 
 export function useFavorites() {
-  const { user, authReady, signInWithGoogle, signOut } = useFirebase();
+  const {
+    user,
+    authReady,
+    isSigningIn,
+    authError,
+    clearAuthError,
+    signInWithGoogle,
+    signOut,
+  } = useFirebase();
   const [syncState, setSyncState] = useState<FavoritesSyncState>({
     uid: null,
     items: [],
@@ -169,14 +177,18 @@ export function useFavorites() {
   return {
     user,
     authReady,
+    isSigningIn,
     signInWithGoogle,
     signOut,
     favorites,
     favoriteIds,
     favoritesById,
     loading,
-    error,
-    clearError: () => setError(null),
+    error: error ?? authError,
+    clearError: () => {
+      setError(null);
+      clearAuthError();
+    },
     isFavorite,
     toggleFavorite,
     setAnchorsDebounced,
