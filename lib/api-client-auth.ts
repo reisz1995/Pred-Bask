@@ -1,11 +1,14 @@
 /**
- * Cabeçalho opcional para a UI autenticar nas rotas de API quando
- * `PREDBASK_API_TOKEN` está configurado no servidor.
- *
- * Defina `NEXT_PUBLIC_PREDBASK_API_TOKEN` com o mesmo valor para que o
- * navegador envie o token. Sem essas variáveis, as rotas ficam abertas.
+ * Cabeçalho opcional de sessão emitido pelo servidor para a UI autenticar
+ * nas rotas de API quando `PREDBASK_API_TOKEN` está configurado no servidor,
+ * sem precisar expor nenhuma variável `NEXT_PUBLIC_`.
  */
+let uiSessionToken: string | null = null;
+
+export function setApiSessionToken(token: string | null): void {
+  uiSessionToken = token;
+}
+
 export function getApiAuthHeaders(): Record<string, string> {
-  const token = process.env.NEXT_PUBLIC_PREDBASK_API_TOKEN;
-  return token ? { 'x-api-key': token } : {};
+  return uiSessionToken ? { 'x-predbask-session': uiSessionToken } : {};
 }

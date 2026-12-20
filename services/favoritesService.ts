@@ -13,15 +13,15 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import { getFirebaseDb } from '@/lib/firebase';
 import { handleFirestoreError, OperationType } from '@/lib/firestoreErrors';
 import type { FavoriteGame, FavoriteSnapshot } from '@/types/favorite';
 
 const getFavCollection = (uid: string) =>
-  collection(db, 'users', uid, 'favorites');
+  collection(getFirebaseDb(), 'users', uid, 'favorites');
 
 const getFavDoc = (uid: string, gameId: string) =>
-  doc(db, 'users', uid, 'favorites', String(gameId));
+  doc(getFirebaseDb(), 'users', uid, 'favorites', String(gameId));
 
 function stripUndefinedDeep<T>(value: T): T {
   if (Array.isArray(value)) {

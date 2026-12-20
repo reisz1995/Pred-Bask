@@ -46,8 +46,7 @@ THE_ODDS_API_KEY="seu_the_odds_api_key_aqui"
 
 # Opcionais
 GEMINI_MODEL="gemini-4-hydrogen"   # sobrescreve o modelo padrão do parser
-PREDBASK_API_TOKEN=""              # se definido, exige Bearer/x-api-key nas rotas
-NEXT_PUBLIC_PREDBASK_API_TOKEN=""  # mesmo valor acima, para a UI enviar o token
+PREDBASK_API_TOKEN=""              # se definido, protege as rotas de API no servidor (a UI usa sessão assinada automaticamente)
 ```
 
 > A descoberta (`/web/games/current`) não retorna odds. A coluna **Total O/U** e o filtro **Com Odds** usam apenas os sinais `hasBets`/`hasOdds`; a linha real de total aparece após coletar a partida.

@@ -14,7 +14,13 @@ import {
   signOut as fbSignOut,
   type User,
 } from 'firebase/auth';
-import { auth, googleProvider } from '@/lib/firebase';
+import {
+  configureFirebaseClient,
+  getFirebaseAuth,
+  googleProvider,
+  testConnection,
+  type ClientFirebaseConfig,
+} from '@/lib/firebase';
 
 interface FirebaseContextValue {
   user: User | null;
@@ -25,25 +31,40 @@ interface FirebaseContextValue {
 
 const FirebaseContext = createContext<FirebaseContextValue | null>(null);
 
-export function FirebaseProvider({ children }: { children: ReactNode }) {
+export function FirebaseProvider({
+  children,
+  config,
+}: {
+  children: ReactNode;
+  config?: ClientFirebaseConfig;
+}) {
+  if (config) {
+    configureFirebaseClient(config);
+  }
+
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
 
   useEffect(() => {
+    if (config) {
+      configureFirebaseClient(config);
+    }
+    const auth = getFirebaseAuth();
+    void testConnection();
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       setAuthReady(true);
     });
     return unsubscribe;
-  }, []);
+  }, [config]);
 
   const signInWithGoogle = useCallback(async () => {
-    const result = await signInWithPopup(auth, googleProvider);
+    const result = await signInWithPopup(getFirebaseAuth(), googleProvider);
     return result.user;
   }, []);
 
   const signOut = useCallback(async () => {
-    await fbSignOut(auth);
+    await fbSignOut(getFirebaseAuth());
   }, []);
 
   return (

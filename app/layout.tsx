@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { Plus_Jakarta_Sans, DM_Sans, JetBrains_Mono } from 'next/font/google';
 import { FirebaseErrorBoundary } from '@/components/FirebaseErrorBoundary';
 import { FirebaseProvider } from '@/components/FirebaseProvider';
+import { getServerFirebaseConfig } from '@/lib/firebase-server-config';
 import './globals.css';
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -48,6 +49,8 @@ export default function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
+  const firebaseConfig = getServerFirebaseConfig();
+
   return (
     <html
       lang="pt-BR"
@@ -58,7 +61,7 @@ export default function RootLayout({
         suppressHydrationWarning
       >
         <FirebaseErrorBoundary>
-          <FirebaseProvider>{children}</FirebaseProvider>
+          <FirebaseProvider config={firebaseConfig}>{children}</FirebaseProvider>
         </FirebaseErrorBoundary>
       </body>
     </html>

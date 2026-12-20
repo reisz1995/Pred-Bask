@@ -36,7 +36,7 @@ import {
   type SnapshotDocument,
   type SnapshotPayload,
 } from '@/lib/365scores/snapshot';
-import { getApiAuthHeaders } from '@/lib/api-client-auth';
+import { getApiAuthHeaders, setApiSessionToken } from '@/lib/api-client-auth';
 import { useFavorites } from '@/hooks/useFavorites';
 import type { FavoriteGame } from '@/types/favorite';
 import BoxscoreInspector, {
@@ -259,7 +259,13 @@ function formatTimeBR(iso: string): string {
   }
 }
 
-export default function CourtPipeWorkspace() {
+export default function CourtPipeWorkspace({
+  apiSessionToken = null,
+}: {
+  apiSessionToken?: string | null;
+}) {
+  setApiSessionToken(apiSessionToken);
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('collector');
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 

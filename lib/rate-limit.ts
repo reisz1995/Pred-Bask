@@ -1,3 +1,4 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 
 /**
@@ -12,6 +13,8 @@ interface Bucket {
 }
 
 const buckets = new Map<string, Bucket>();
+
+const UI_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -72,13 +75,49 @@ export function pruneRateLimitBuckets(): void {
   }
 }
 
+function safeEqualStrings(a: string, b: string): boolean {
+  const hashA = createHash('sha256').update(a).digest();
+  const hashB = createHash('sha256').update(b).digest();
+  return timingSafeEqual(hashA, hashB);
+}
+
 /**
- * Token opcional: se PREDBASK_API_TOKEN estiver definido, exige
- * `Authorization: Bearer <token>` ou `x-api-key: <token>`.
+ * Gera um token efêmero assinado por HMAC no servidor para que a UI
+ * autentique nas rotas `/api/*` sem expor `PREDBASK_API_TOKEN` nem usar `NEXT_PUBLIC_`.
+ */
+export function createUiSessionToken(): string | null {
+  const expected = process.env.PREDBASK_API_TOKEN?.trim();
+  if (!expected) return null;
+  const ts = String(Date.now());
+  const sig = createHmac('sha256', expected).update(ts).digest('hex');
+  return `${ts}.${sig}`;
+}
+
+function verifyUiSessionToken(token: string, secret: string): boolean {
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return false;
+  const ts = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+  if (!/^\d+$/.test(ts) || !/^[a-f0-9]+$/i.test(sig)) return false;
+
+  const issuedAt = Number(ts);
+  const age = Date.now() - issuedAt;
+  if (!Number.isFinite(issuedAt) || age < -60_000 || age > UI_SESSION_TTL_MS) {
+    return false;
+  }
+
+  const expectedSig = createHmac('sha256', secret).update(ts).digest('hex');
+  return safeEqualStrings(sig, expectedSig);
+}
+
+/**
+ * Token opcional: se PREDBASK_API_TOKEN estiver definido no servidor, exige
+ * `Authorization: Bearer <token>`, `x-api-key: <token>` ou token efêmero
+ * assinado (`x-predbask-session`) emitido pelo Server Component da UI.
  * Sem a variável, a API continua aberta (apenas com rate limit).
  */
 export function isAuthorizedRequest(req: NextRequest): boolean {
-  const expected = process.env.PREDBASK_API_TOKEN;
+  const expected = process.env.PREDBASK_API_TOKEN?.trim();
   if (!expected) return true;
 
   const auth = req.headers.get('authorization') ?? '';
@@ -86,5 +125,14 @@ export function isAuthorizedRequest(req: NextRequest): boolean {
     ? auth.slice(7).trim()
     : null;
   const provided = bearer ?? req.headers.get('x-api-key')?.trim() ?? null;
-  return provided === expected;
+  if (provided && safeEqualStrings(provided, expected)) {
+    return true;
+  }
+
+  const uiSession = req.headers.get('x-predbask-session')?.trim();
+  if (uiSession && verifyUiSessionToken(uiSession, expected)) {
+    return true;
+  }
+
+  return false;
 }
