@@ -125,7 +125,7 @@ export default function SchemaReferenceView() {
           <div className="border border-slate-200 rounded-md p-4">
             <div className="flex items-center justify-between gap-4">
               <span className="text-xs font-semibold text-slate-900">
-                Estatísticas Oficiais por Equipe &amp; Q4 (game/stats)
+                Estatísticas Oficiais por Equipe &amp; Quartos Q1–Q4 (game/stats)
               </span>
               <button
                 type="button"
@@ -228,7 +228,7 @@ export default function SchemaReferenceView() {
         <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100">
           <div>
             <h3 className="text-base font-semibold text-slate-900">
-              systemInstruction — Snapshot PT-BR (S2 Único)
+              systemInstruction — Snapshot PT-BR (S1 Fim Q3 + S2 Q4)
             </h3>
             <p className="mt-1 text-xs text-slate-500">
               Contrato estrutural utilizado pelo modo Snapshot PT-BR da rota

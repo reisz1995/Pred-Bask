@@ -35,6 +35,7 @@ import {
   type RecordedSnapshots,
   type SnapshotDocument,
   type SnapshotPayload,
+  type SnapshotS1Meta,
 } from '@/lib/365scores/snapshot';
 import { getApiAuthHeaders, setApiSessionToken } from '@/lib/api-client-auth';
 import { useFavorites } from '@/hooks/useFavorites';
@@ -317,7 +318,10 @@ export default function CourtPipeWorkspace({
   const [snapshotMap, setSnapshotMap] = useState<
     Record<number, SnapshotDocument>
   >({});
-  // Capturas manuais de Q4 ficam no workspace para sobreviver à troca de abas
+  const [s1MetaMap, setS1MetaMap] = useState<Record<number, SnapshotS1Meta>>(
+    {}
+  );
+  // Capturas manuais/travas ao vivo de Q4 ficam no workspace para sobreviver à troca de abas
   // e entram na exportação em lote.
   const [recordedSnapshotsMap, setRecordedSnapshotsMap] = useState<
     Record<number, RecordedSnapshots>
@@ -775,6 +779,7 @@ export default function CourtPipeWorkspace({
             status?: string;
             game?: NormalizedBasketballGame;
             snapshot?: SnapshotDocument;
+            s1Meta?: SnapshotS1Meta;
             raw?: unknown;
             error?: string;
             errorCount?: number;
@@ -807,6 +812,13 @@ export default function CourtPipeWorkspace({
                   [normalizedGame.game_id]: payload.snapshot!,
                 }));
                 setLastCollectedGameId(normalizedGame.game_id);
+                maybeAutoLockS1(normalizedGame, payload.snapshot, payload.s1Meta);
+              }
+              if (payload.s1Meta) {
+                setS1MetaMap((prev) => ({
+                  ...prev,
+                  [normalizedGame.game_id]: payload.s1Meta!,
+                }));
               }
               if (payload.raw) {
                 setRawMap((prev) => ({
@@ -863,6 +875,7 @@ export default function CourtPipeWorkspace({
       const data = (await res.json()) as {
         normalized?: NormalizedBasketballGame;
         snapshot?: SnapshotDocument;
+        s1Meta?: SnapshotS1Meta;
         raw?: unknown;
         error?: string;
       };
@@ -879,6 +892,13 @@ export default function CourtPipeWorkspace({
           [gameId]: data.snapshot!,
         }));
         setLastCollectedGameId(gameId);
+        maybeAutoLockS1(data.normalized, data.snapshot, data.s1Meta);
+      }
+      if (data.s1Meta) {
+        setS1MetaMap((prev) => ({
+          ...prev,
+          [gameId]: data.s1Meta!,
+        }));
       }
       if (data.raw) {
         setRawMap((prev) => ({
@@ -896,6 +916,48 @@ export default function CourtPipeWorkspace({
       return null;
     } finally {
       setIsInspectingSingle(false);
+    }
+  };
+
+  const formatLockClock = (
+    slot: 'snapshot_1_inicio_q4' | 'snapshot_2_meio_q4',
+    gameClock?: string | null
+  ): string | undefined => {
+    if (slot === 'snapshot_1_inicio_q4') {
+      const label = gameClock ? `${gameClock} Q4` : 'Fim Q3';
+      return label.slice(0, 24);
+    }
+    return gameClock ? gameClock.slice(0, 24) : undefined;
+  };
+
+  const maybeAutoLockS1 = (
+    game: NormalizedBasketballGame,
+    snap: SnapshotDocument,
+    s1Meta?: SnapshotS1Meta | null
+  ) => {
+    if (!s1Meta?.isTransitionWindow || !snap.snapshot_1_inicio_q4) return;
+    const gameId = game.game_id;
+    const existingLocal = effectiveRecordedSnapshotsMap[gameId]?.snapshot_1_inicio_q4;
+    if (existingLocal) return;
+
+    const s1Payload = snap.snapshot_1_inicio_q4;
+    setRecordedSnapshotsMap((prev) => {
+      if (prev[gameId]?.snapshot_1_inicio_q4) return prev;
+      return {
+        ...prev,
+        [gameId]: {
+          ...prev[gameId],
+          snapshot_1_inicio_q4: s1Payload,
+        },
+      };
+    });
+
+    if (isFavorite(gameId)) {
+      void setSnapshot(gameId, 'q4Start', {
+        capturedAt: new Date().toISOString(),
+        clock: formatLockClock('snapshot_1_inicio_q4', game.clock),
+        payload: s1Payload as unknown as Record<string, unknown>,
+      });
     }
   };
 
@@ -917,7 +979,7 @@ export default function CourtPipeWorkspace({
         slot === 'snapshot_1_inicio_q4' ? 'q4Start' : 'q4Mid';
       void setSnapshot(gameId, targetSlot, {
         capturedAt: new Date().toISOString(),
-        clock: collectedMap[gameId]?.clock ?? undefined,
+        clock: formatLockClock(slot, collectedMap[gameId]?.clock),
         payload: payload as unknown as Record<string, unknown>,
       });
     }
@@ -2189,6 +2251,7 @@ export default function CourtPipeWorkspace({
             <BoxscoreInspector
               game={inspectedGameId ? collectedMap[inspectedGameId] ?? null : null}
               snapshot={inspectedGameId ? snapshotMap[inspectedGameId] ?? null : null}
+              s1Meta={inspectedGameId ? s1MetaMap[inspectedGameId] ?? null : null}
               rawPayload={inspectedGameId ? rawMap[inspectedGameId] ?? null : null}
               isLoading={isInspectingSingle}
               recorded={

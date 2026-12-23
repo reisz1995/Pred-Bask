@@ -31,6 +31,13 @@ export interface TeamIntegrityBreakdown {
   mismatch: boolean;
 }
 
+export interface SnapshotAuditSummary {
+  status: IntegrityGateStatus;
+  codes: IntegrityGateCode[];
+  home: TeamIntegrityBreakdown;
+  away: TeamIntegrityBreakdown;
+}
+
 export interface IntegrityGateReport {
   status: IntegrityGateStatus;
   codes: IntegrityGateCode[];
@@ -39,6 +46,7 @@ export interface IntegrityGateReport {
   home: TeamIntegrityBreakdown;
   away: TeamIntegrityBreakdown;
   strippedKeys: string[];
+  s1?: SnapshotAuditSummary;
 }
 
 function asObj(val: unknown): RawObj | null {
@@ -279,14 +287,23 @@ function sanitizeSnapshotPayload(
   );
 
   const rawQuarter = toInt(rawSnap.quarto);
-  const tempoRestanteSeg = Math.max(0, toInt(rawSnap.tempo_restante_segundos) ?? 0);
+  const rawRestante = toInt(rawSnap.tempo_restante_segundos);
+  const tempoRestanteSeg = Math.max(
+    0,
+    rawRestante ?? (prefix === 'snapshot_1_inicio_q4' ? quarterDuration * 60 : 0)
+  );
   const tempoRestanteMin = round2(tempoRestanteSeg / 60);
 
-  // Antes do Q4 (quarto 1..3), minutos decorridos no Q4 são 0.
+  // Antes do Q4 (quarto 1..3) ou em S1 (fim do Q3 / início Q4 cheio), minutos decorridos no Q4 são 0.
   const isPreQ4 = rawQuarter !== null && rawQuarter < 4;
-  const tempoDecorridoQ4Min = isPreQ4
-    ? 0
-    : round2(Math.max(0, quarterDuration - tempoRestanteMin));
+  const isS1ZeroElapsed =
+    prefix === 'snapshot_1_inicio_q4' &&
+    (toNum(rawSnap.tempo_decorrido_q4_min) === 0 ||
+      tempoRestanteSeg >= quarterDuration * 60);
+  const tempoDecorridoQ4Min =
+    isPreQ4 || isS1ZeroElapsed
+      ? 0
+      : round2(Math.max(0, quarterDuration - tempoRestanteMin));
 
   const posseRaw = rawSnap.posse_de_bola;
   const posse_de_bola =
@@ -591,54 +608,77 @@ export function validateSnapshotIntegrity(
   doc: SnapshotDocument,
   strippedKeys: string[] = []
 ): IntegrityGateReport {
-  const snap = doc.snapshot_2_meio_q4;
-  const { home, away } = splitMatchTeams(
-    doc.metadados.partida,
-    snap.placar as RawObj
-  );
-
-  const inspectTeam = (team: string): TeamIntegrityBreakdown => {
-    const official = toInt(snap.placar?.[team]);
-    const fgm = parseMadeFromSplit(snap.estatisticas_boxscore?.fg?.[team]);
-    const three_pm = parseMadeFromSplit(
-      snap.estatisticas_boxscore?.['3fg']?.[team]
+  const auditPayload = (snap: SnapshotPayload): SnapshotAuditSummary => {
+    const { home, away } = splitMatchTeams(
+      doc.metadados.partida,
+      snap.placar as RawObj
     );
-    const ftm = parseMadeFromSplit(snap.estatisticas_boxscore?.ft?.[team]);
 
-    const reconstructed =
-      fgm !== null && three_pm !== null && ftm !== null
-        ? 2 * (fgm - three_pm) + 3 * three_pm + ftm
-        : null;
+    const inspectTeam = (team: string): TeamIntegrityBreakdown => {
+      const official = toInt(snap.placar?.[team]);
+      const fgm = parseMadeFromSplit(snap.estatisticas_boxscore?.fg?.[team]);
+      const three_pm = parseMadeFromSplit(
+        snap.estatisticas_boxscore?.['3fg']?.[team]
+      );
+      const ftm = parseMadeFromSplit(snap.estatisticas_boxscore?.ft?.[team]);
 
-    const delta =
-      official !== null && reconstructed !== null
-        ? reconstructed - official
-        : null;
+      const reconstructed =
+        fgm !== null && three_pm !== null && ftm !== null
+          ? 2 * (fgm - three_pm) + 3 * three_pm + ftm
+          : null;
 
-    const mismatch = delta !== null && delta !== 0;
+      const delta =
+        official !== null && reconstructed !== null
+          ? reconstructed - official
+          : null;
 
-    return {
-      team,
-      official,
-      reconstructed,
-      delta,
-      fgm,
-      three_pm,
-      ftm,
-      mismatch,
+      const mismatch = delta !== null && delta !== 0;
+
+      return {
+        team,
+        official,
+        reconstructed,
+        delta,
+        fgm,
+        three_pm,
+        ftm,
+        mismatch,
+      };
     };
+
+    const homeAudit = inspectTeam(home);
+    const awayAudit = inspectTeam(away);
+    const codes: IntegrityGateCode[] = [];
+    if (homeAudit.mismatch || awayAudit.mismatch) {
+      codes.push('BOXSCORE_SCORE_MISMATCH');
+    }
+
+    let status: IntegrityGateStatus = 'PASS';
+    if (codes.includes('BOXSCORE_SCORE_MISMATCH')) {
+      status = 'ENTRADA_BLOQUEADA';
+    } else if (
+      homeAudit.reconstructed === null ||
+      awayAudit.reconstructed === null ||
+      homeAudit.official === null ||
+      awayAudit.official === null
+    ) {
+      status = 'UNVERIFIABLE';
+    }
+
+    return { status, codes, home: homeAudit, away: awayAudit };
   };
 
-  const homeAudit = inspectTeam(home);
-  const awayAudit = inspectTeam(away);
+  const s2Audit = auditPayload(doc.snapshot_2_meio_q4);
+  const s1Audit = doc.snapshot_1_inicio_q4
+    ? auditPayload(doc.snapshot_1_inicio_q4)
+    : undefined;
 
-  const codes: IntegrityGateCode[] = [];
+  const { home, away } = splitMatchTeams(
+    doc.metadados.partida,
+    doc.snapshot_2_meio_q4.placar as RawObj
+  );
+
   const warnings: IntegrityGateCode[] = [];
-
-  if (homeAudit.mismatch || awayAudit.mismatch) {
-    codes.push('BOXSCORE_SCORE_MISMATCH');
-  }
-
   const sc = doc.season_context;
   const hasSeasonContext =
     sc &&
@@ -653,26 +693,15 @@ export function validateSnapshotIntegrity(
     warnings.push('SEASON_CONTEXT_MISSING_FALLBACK');
   }
 
-  let status: IntegrityGateStatus = 'PASS';
-  if (codes.includes('BOXSCORE_SCORE_MISMATCH')) {
-    status = 'ENTRADA_BLOQUEADA';
-  } else if (
-    homeAudit.reconstructed === null ||
-    awayAudit.reconstructed === null ||
-    homeAudit.official === null ||
-    awayAudit.official === null
-  ) {
-    status = 'UNVERIFIABLE';
-  }
-
   return {
-    status,
-    codes,
+    status: s2Audit.status,
+    codes: s2Audit.codes,
     warnings,
     formula: '((FGM - 3PM) * 2) + (3PM * 3) + FTM = Placar',
-    home: homeAudit,
-    away: awayAudit,
+    home: s2Audit.home,
+    away: s2Audit.away,
     strippedKeys,
+    ...(s1Audit ? { s1: s1Audit } : {}),
   };
 }
 

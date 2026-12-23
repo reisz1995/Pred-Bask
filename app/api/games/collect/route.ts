@@ -3,7 +3,7 @@ import {
   extractPlayByPlayFeedUrl,
   fetchBasketballGameDetail,
   fetchBasketballGameOdds,
-  fetchBasketballGameStatsWithQ4,
+  fetchBasketballGameStatsByQuarters,
   fetchPlayByPlay,
   mergeBetsIntoRawPayload,
   mergeStatsIntoRawPayload,
@@ -12,7 +12,10 @@ import {
 import { mapStatus, normalizeGamePayload } from '@/lib/365scores/normalizer';
 import { validateSnapshotIntegrity } from '@/lib/365scores/sanitizer';
 import { fetchCompetitionStandings } from '@/lib/365scores/season-context';
-import { buildSnapshotDocument } from '@/lib/365scores/snapshot';
+import {
+  buildSnapshotBundle,
+  isEndOfQ3Reached,
+} from '@/lib/365scores/snapshot';
 import type { NormalizedBasketballGame } from '@/lib/365scores/types';
 import {
   findOddsForNormalizedGame,
@@ -191,17 +194,24 @@ export async function POST(req: NextRequest) {
             });
 
             try {
-              // Fetch síncrono paralelo de detalhes/boxscore, estatísticas oficiais e odds no mesmo timestamp
+              // Fetch síncrono paralelo de detalhes/boxscore, estatísticas oficiais por quarto e odds no mesmo timestamp
               let [rawDetail, betsPayload, statsBundle] = await Promise.all([
                 fetchBasketballGameDetail(gameId),
                 fetchBasketballGameOdds(gameId),
-                fetchBasketballGameStatsWithQ4(gameId),
+                fetchBasketballGameStatsByQuarters(gameId, {
+                  includeQ1Q3: true,
+                }),
               ]);
 
               let raw = mergeStatsIntoRawPayload(
                 mergeBetsIntoRawPayload(rawDetail, betsPayload),
                 statsBundle.fullStats,
-                statsBundle.q4Stats
+                statsBundle.q4Stats,
+                {
+                  q1StatsPayload: statsBundle.q1Stats,
+                  q2StatsPayload: statsBundle.q2Stats,
+                  q3StatsPayload: statsBundle.q3Stats,
+                }
               );
               let normalized = normalizeGamePayload(raw);
 
@@ -210,12 +220,19 @@ export async function POST(req: NextRequest) {
                 const [retryDetail, retryBets, retryStats] = await Promise.all([
                   fetchBasketballGameDetail(gameId),
                   fetchBasketballGameOdds(gameId),
-                  fetchBasketballGameStatsWithQ4(gameId),
+                  fetchBasketballGameStatsByQuarters(gameId, {
+                    includeQ1Q3: true,
+                  }),
                 ]);
                 const retryRaw = mergeStatsIntoRawPayload(
                   mergeBetsIntoRawPayload(retryDetail, retryBets ?? betsPayload),
                   retryStats.fullStats ?? statsBundle.fullStats,
-                  retryStats.q4Stats ?? statsBundle.q4Stats
+                  retryStats.q4Stats ?? statsBundle.q4Stats,
+                  {
+                    q1StatsPayload: retryStats.q1Stats ?? statsBundle.q1Stats,
+                    q2StatsPayload: retryStats.q2Stats ?? statsBundle.q2Stats,
+                    q3StatsPayload: retryStats.q3Stats ?? statsBundle.q3Stats,
+                  }
                 );
                 const retryNormalized = normalizeGamePayload(retryRaw);
                 if (!retryNormalized.score_mismatch) {
@@ -228,8 +245,11 @@ export async function POST(req: NextRequest) {
               }
 
               const feedUrl = extractPlayByPlayFeedUrl(rawDetail);
+              const needPbp =
+                Boolean(feedUrl) &&
+                (isLiveRawGame(rawDetail) || isEndOfQ3Reached(normalized));
               const [pbpPayload, standingsPayload] = await Promise.all([
-                isLiveRawGame(rawDetail) && feedUrl
+                needPbp && feedUrl
                   ? fetchPlayByPlay(feedUrl)
                   : Promise.resolve(null),
                 getCachedStandings(normalized.competition_id),
@@ -257,7 +277,7 @@ export async function POST(req: NextRequest) {
                 };
               }
 
-              const snapshot = buildSnapshotDocument(
+              const { snapshot, s1Meta } = buildSnapshotBundle(
                 normalized,
                 raw,
                 pbpPayload,
@@ -273,6 +293,7 @@ export async function POST(req: NextRequest) {
                 status: 'done',
                 game: normalized,
                 snapshot,
+                s1Meta,
                 integrityGate,
                 raw,
               });

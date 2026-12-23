@@ -19,6 +19,7 @@ import {
   type RecordedSnapshots,
   type SnapshotDocument,
   type SnapshotPayload,
+  type SnapshotS1Meta,
 } from '@/lib/365scores/snapshot';
 import type { FavoriteGame } from '@/types/favorite';
 import { FavoriteButton } from './FavoriteButton';
@@ -38,6 +39,7 @@ export function parseOptionalAnchor(raw: string): number | undefined {
 interface BoxscoreInspectorProps {
   game: NormalizedBasketballGame | null;
   snapshot: SnapshotDocument | null;
+  s1Meta?: SnapshotS1Meta | null;
   rawPayload: unknown | null;
   isLoading: boolean;
   recorded: RecordedSnapshots;
@@ -106,6 +108,7 @@ const VOLUME_STAT_ROWS: Array<{
 export default function BoxscoreInspector({
   game,
   snapshot,
+  s1Meta = null,
   rawPayload,
   isLoading,
   recorded,
@@ -153,6 +156,7 @@ export default function BoxscoreInspector({
 
   const gameRec = recorded;
   const canRecordQ4 = isFourthQuarterWindow(game);
+  const canLockS1 = canRecordQ4 || Boolean(s1Meta?.isTransitionWindow);
 
   const composedSnapshotDoc = snapshot
     ? composeSnapshotDocument(snapshot, gameRec, {
@@ -166,6 +170,22 @@ export default function BoxscoreInspector({
   const integrityGate = composedSnapshotDoc
     ? validateSnapshotIntegrity(composedSnapshotDoc)
     : null;
+
+  const hasLiveS1Lock = Boolean(gameRec.snapshot_1_inicio_q4);
+  const hasAnyS1 = Boolean(composedSnapshotDoc?.snapshot_1_inicio_q4);
+  const s1StatusLabel = hasLiveS1Lock
+    ? 'S1 travado ao vivo'
+    : hasAnyS1
+      ? s1Meta?.source === 'official_q1_q3'
+        ? 'S1 Auto: Oficial Q1–Q3'
+        : s1Meta?.source === 'total_minus_q4'
+          ? 'S1 Auto: Total−Q4'
+          : s1Meta?.source === 'pbp_q1_q3'
+            ? 'S1 Auto: Play-by-Play'
+            : 'S1 Auto: Fim Q3'
+      : 'S1 aguardando fim do Q3';
+  const s1OddsMirrored =
+    !hasLiveS1Lock && hasAnyS1 && Boolean(s1Meta?.oddsMirroredFromQ4);
 
   const jsonToDisplay =
     jsonMode === 'snapshot'
@@ -189,10 +209,14 @@ export default function BoxscoreInspector({
   const captureSnapshot = async (
     slot: 'snapshot_1_inicio_q4' | 'snapshot_2_meio_q4'
   ) => {
-    if (!canRecordQ4) return;
+    if (slot === 'snapshot_1_inicio_q4' ? !canLockS1 : !canRecordQ4) return;
     const fresh = (await onRefreshGame(game.game_id)) ?? snapshot;
     if (!fresh) return;
-    onRecordSnapshot(game.game_id, slot, fresh.snapshot_2_meio_q4);
+    const payloadToLock =
+      slot === 'snapshot_1_inicio_q4'
+        ? fresh.snapshot_1_inicio_q4 ?? fresh.snapshot_2_meio_q4
+        : fresh.snapshot_2_meio_q4;
+    onRecordSnapshot(game.game_id, slot, payloadToLock);
     setJsonMode('snapshot');
   };
 
@@ -343,12 +367,27 @@ export default function BoxscoreInspector({
             <span className="font-semibold text-slate-900">
               Gravador de Snapshots Q4:
             </span>{' '}
-            {gameRec.snapshot_1_inicio_q4 ? 'Snapshot 1 gravado' : 'Snapshot 1 pendente'}{' '}
+            <span
+              className={
+                hasLiveS1Lock
+                  ? 'font-medium text-[#15803D]'
+                  : hasAnyS1
+                    ? 'font-medium text-slate-800'
+                    : 'text-slate-500'
+              }
+            >
+              {s1StatusLabel}
+            </span>
+            {s1OddsMirrored ? (
+              <span className="ml-1.5 text-[#B45309]">
+                (odds espelhadas do Q4)
+              </span>
+            ) : null}{' '}
             ·{' '}
-            {gameRec.snapshot_2_meio_q4 ? 'Snapshot 2 gravado' : 'Snapshot 2 pendente'}
-            {!canRecordQ4 ? (
+            {gameRec.snapshot_2_meio_q4 ? 'S2 travado' : 'S2 ao vivo'}
+            {!canLockS1 ? (
               <span className="ml-2 text-[#B45309]">
-                (disponível apenas no 4º quarto ao vivo)
+                (trava manual disponível a partir da transição Q3→Q4)
               </span>
             ) : null}
           </div>
@@ -356,16 +395,16 @@ export default function BoxscoreInspector({
             <button
               type="button"
               onClick={handleCaptureSnapshot1}
-              disabled={!canRecordQ4}
+              disabled={!canLockS1}
               title={
-                canRecordQ4
-                  ? 'Grava o snapshot atual como início do Q4'
-                  : 'Disponível apenas durante o 4º quarto ao vivo'
+                canLockS1
+                  ? 'Trava o S1 (fim do Q3) com as odds atuais ao vivo'
+                  : 'Disponível a partir da transição Q3→Q4'
               }
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-slate-100"
             >
               <Camera className="w-3.5 h-3.5" />
-              Capturar Snapshot 1 (Início Q4)
+              Travar S1 (Fim Q3)
             </button>
             <button
               type="button"
@@ -612,6 +651,41 @@ export default function BoxscoreInspector({
               </div>
             ))}
           </div>
+
+          {integrityGate?.s1 ? (
+            <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-600 font-medium">
+                S1 (Fim Q3) ·{' '}
+                {hasLiveS1Lock
+                  ? 'Travado ao vivo'
+                  : s1Meta?.source === 'official_q1_q3'
+                    ? 'Oficial Q1–Q3'
+                    : s1Meta?.source === 'total_minus_q4'
+                      ? 'Total−Q4'
+                      : s1Meta?.source === 'pbp_q1_q3'
+                        ? 'Play-by-Play'
+                        : 'Parcial'}
+              </span>
+              {integrityGate.s1.status === 'PASS' ? (
+                <span className="inline-flex items-center gap-1 font-medium text-[#15803D] font-mono tabular-nums">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  PASS ({fmtVal(integrityGate.s1.home.official)}–
+                  {fmtVal(integrityGate.s1.away.official)})
+                </span>
+              ) : integrityGate.s1.status === 'ENTRADA_BLOQUEADA' ? (
+                <span className="inline-flex items-center gap-1 font-semibold text-[#B91C1C] font-mono tabular-nums">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  DIVERGÊNCIA (Δ {integrityGate.s1.home.delta ?? 0}/
+                  {integrityGate.s1.away.delta ?? 0})
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 font-medium text-[#B45309]">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  Não verificável
+                </span>
+              )}
+            </div>
+          ) : null}
 
           {composedSnapshotDoc ? (
             <div className="mt-3 pt-3 border-t border-slate-100 text-xs">

@@ -16,7 +16,7 @@ Receba o JSON bruto de /web/games/ ou /web/game/ de qualquer liga de basquete do
 4. Checagem Matemática de Placar: Calcule reconstructed_points = (2PM * 2) + (3PM * 3) + FTM (ou ((FGM - 3PM) * 2) + (3PM * 3) + FTM). Se reconstructed_points divergir do score oficial do placar, defina "integrity_warning": true; caso contrário, false.
 5. Odds e Linhas de Totais: Extraia do objeto odds a linha principal de Over/Under (total_line) e as linhas alternativas (alt_lines) disponíveis, garantindo que todos os números estejam tipados como number (float/int) e nunca como string.`;
 
-export const SNAPSHOT_SYSTEM_INSTRUCTION = `Você é um parser e normalizador universal de basquete para JSONs da API do 365Scores (webws.365scores.com) e textos de boxscore, alinhado ao contrato canônico do motor de Snapshot 2 Único.
+export const SNAPSHOT_SYSTEM_INSTRUCTION = `Você é um parser e normalizador universal de basquete para JSONs da API do 365Scores (webws.365scores.com) e textos de boxscore, alinhado ao contrato canônico do motor com par S1 (fim do Q3) + S2 (atual/Q4).
 
 ### Tarefa
 Converta o payload bruto da partida em um JSON único estritamente estruturado no modelo Snapshot PT-BR, sem colchetes externos [ ... ] e sem texto fora do bloco JSON:
@@ -31,6 +31,7 @@ Converta o payload bruto da partida em um JSON único estritamente estruturado n
   },
   "linha_total_pregame": number | null,
   "spread_pregame": number | null,
+  "snapshot_1_inicio_q4": { /* Opcional: omitido antes do fim do Q3. Retrato exato acumulado Q1+Q2+Q3 (relógio cheio Q4, decorrido 0, q4 null, sem OT e sem estatisticas_quarto_4). */ },
   "snapshot_2_meio_q4": {
     "tempo_restante_segundos": integer,
     "tempo_restante_min": number,
@@ -90,16 +91,17 @@ Converta o payload bruto da partida em um JSON único estritamente estruturado n
 
 ### Regras Obrigatórias
 1. Whitelist estrita: NUNCA inclua chaves extras como metadados.home, metadados.away, quarto, tempo_decorrido, bookmaker, last_update, linha_total_secundaria_*, odd_*_secundaria ou referencia_tempo_restante_segundos.
-2. Formato de data e alinhamento: metadados.data_hora deve usar estritamente "YYYY-MM-DD HH:MM". Use "<Mandante> vs <Visitante>" em metadados.partida na mesma ordem { home, away } de pontos_por_quarto.q1..q4 (adicione "ot" apenas se houver prorrogação).
-3. Cálculo determinístico de tempo e ritmo:
+2. Par S1 + S2 (Fim Q3 + Q4): Emita snapshot_1_inicio_q4 apenas após o encerramento do 3º quarto, com placar Q1+Q2+Q3, tempo_restante_segundos = duracao_real_quarto * 60, tempo_decorrido_q4_min = 0, q4 null, sem ot e sem estatisticas_quarto_4. Antes do fim do Q3, omita snapshot_1_inicio_q4.
+3. Formato de data e alinhamento: metadados.data_hora deve usar estritamente "YYYY-MM-DD HH:MM". Use "<Mandante> vs <Visitante>" em metadados.partida na mesma ordem { home, away } de pontos_por_quarto.q1..q4 (adicione "ot" apenas em S2 se houver prorrogação).
+4. Cálculo determinístico de tempo e ritmo:
    - tempo_restante_segundos: inteiro em segundos restantes no quarto atual (0 se encerrado).
    - tempo_restante_min = round(tempo_restante_segundos / 60, 2).
-   - tempo_decorrido_q4_min = round(duracao_real_quarto - tempo_restante_min, 2) (0 se antes do Q4).
+   - tempo_decorrido_q4_min = round(duracao_real_quarto - tempo_restante_min, 2) (0 se antes do Q4 ou em S1).
    - parcial_q4.minutos_decorridos_q4 = tempo_decorrido_q4_min.
    - parcial_q4.ritmo_q4_pts_min = round(total_q4 / minutos_decorridos_q4, 2) quando minutos_decorridos_q4 > 0.
-4. Tipagem explícita na raiz: Sempre inclua "linha_total_pregame", "spread_pregame" e "season_context" na raiz, preenchendo com null explícito quando ausentes.
-5. Invariante aritmética e ordenação do boxscore: Em estatisticas_boxscore, ordene SEMPRE rebotes_ofensivos antes de rebotes_defensivos e verifique se ((FGM - 3PM) * 2) + (3PM * 3) + FTM == placar[time]. Use "—" quando fg/3fg/ft não estiverem disponíveis.
-6. PPG por equipe e Odds: metadados.ppg_padrao_liga é por equipe (ex.: 112 NBA, 82 WNBA/EuroLeague/Eurocup, 80 NBB/FIBA). Em linhas_alternativas_total, emita [] ou objetos { "linha": number, "over": number, "under": number }. Garanta handicap_favorito como "<Time Favorito> -X.X".`;
+5. Tipagem explícita na raiz: Sempre inclua "linha_total_pregame", "spread_pregame" e "season_context" na raiz, preenchendo com null explícito quando ausentes.
+6. Invariante aritmética e ordenação do boxscore: Em estatisticas_boxscore, ordene SEMPRE rebotes_ofensivos antes de rebotes_defensivos e verifique se ((FGM - 3PM) * 2) + (3PM * 3) + FTM == placar[time] tanto em S1 quanto em S2. Use "—" quando fg/3fg/ft não estiverem disponíveis.
+7. PPG por equipe e Odds: metadados.ppg_padrao_liga é por equipe (ex.: 112 NBA, 82 WNBA/EuroLeague/Eurocup, 80 NBB/FIBA). Em linhas_alternativas_total, emita [] ou objetos { "linha": number, "over": number, "under": number }. Garanta handicap_favorito como "<Time Favorito> -X.X".`;
 
 export const COLLECTOR_ENDPOINT_SPEC = {
   current:

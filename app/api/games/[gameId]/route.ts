@@ -3,7 +3,7 @@ import {
   extractPlayByPlayFeedUrl,
   fetchBasketballGameDetail,
   fetchBasketballGameOdds,
-  fetchBasketballGameStatsWithQ4,
+  fetchBasketballGameStatsByQuarters,
   fetchPlayByPlay,
   mergeBetsIntoRawPayload,
   mergeStatsIntoRawPayload,
@@ -13,7 +13,7 @@ import {
 import { normalizeGamePayload } from '@/lib/365scores/normalizer';
 import { validateSnapshotIntegrity } from '@/lib/365scores/sanitizer';
 import { fetchCompetitionStandings } from '@/lib/365scores/season-context';
-import { buildSnapshotDocument } from '@/lib/365scores/snapshot';
+import { buildSnapshotBundle } from '@/lib/365scores/snapshot';
 import {
   consumeRateLimit,
   getClientKey,
@@ -61,11 +61,11 @@ export async function GET(
       );
     }
 
-    // Fetch síncrono paralelo de detalhes/boxscore, estatísticas oficiais e odds no mesmo timestamp (delta_t ~ 0).
+    // Fetch síncrono paralelo de detalhes/boxscore, estatísticas oficiais por quarto e odds no mesmo timestamp (delta_t ~ 0).
     let [rawDetail, betsPayload, statsBundle] = await Promise.all([
       fetchBasketballGameDetail(gameId),
       fetchBasketballGameOdds(gameId),
-      fetchBasketballGameStatsWithQ4(gameId),
+      fetchBasketballGameStatsByQuarters(gameId, { includeQ1Q3: true }),
     ]);
 
     if (!betsPayload && shouldFetchBetLines(rawDetail)) {
@@ -75,7 +75,12 @@ export async function GET(
     let raw = mergeStatsIntoRawPayload(
       mergeBetsIntoRawPayload(rawDetail, betsPayload),
       statsBundle.fullStats,
-      statsBundle.q4Stats
+      statsBundle.q4Stats,
+      {
+        q1StatsPayload: statsBundle.q1Stats,
+        q2StatsPayload: statsBundle.q2Stats,
+        q3StatsPayload: statsBundle.q3Stats,
+      }
     );
     let normalized = normalizeGamePayload(raw);
 
@@ -85,12 +90,17 @@ export async function GET(
       const [retryDetail, retryBets, retryStats] = await Promise.all([
         fetchBasketballGameDetail(gameId),
         fetchBasketballGameOdds(gameId),
-        fetchBasketballGameStatsWithQ4(gameId),
+        fetchBasketballGameStatsByQuarters(gameId, { includeQ1Q3: true }),
       ]);
       const retryRaw = mergeStatsIntoRawPayload(
         mergeBetsIntoRawPayload(retryDetail, retryBets ?? betsPayload),
         retryStats.fullStats ?? statsBundle.fullStats,
-        retryStats.q4Stats ?? statsBundle.q4Stats
+        retryStats.q4Stats ?? statsBundle.q4Stats,
+        {
+          q1StatsPayload: retryStats.q1Stats ?? statsBundle.q1Stats,
+          q2StatsPayload: retryStats.q2Stats ?? statsBundle.q2Stats,
+          q3StatsPayload: retryStats.q3Stats ?? statsBundle.q3Stats,
+        }
       );
       const retryNormalized = normalizeGamePayload(retryRaw);
       if (!retryNormalized.score_mismatch) {
@@ -108,7 +118,7 @@ export async function GET(
       fetchCompetitionStandings(normalized.competition_id),
     ]);
 
-    const snapshot = buildSnapshotDocument(
+    const { snapshot, s1Meta } = buildSnapshotBundle(
       normalized,
       raw,
       pbpPayload,
@@ -119,6 +129,7 @@ export async function GET(
     return NextResponse.json({
       normalized,
       snapshot,
+      s1Meta,
       integrityGate,
       raw,
       fetchedAt: new Date().toISOString(),

@@ -192,11 +192,82 @@ export function mergeBetsIntoRawPayload(
   };
 }
 
-function findQ4StatsFilterId(
+export type QuarterFilterKey = 'q1' | 'q2' | 'q3' | 'q4';
+
+export type QuarterStatsFilterIds = Partial<Record<QuarterFilterKey, number>>;
+
+export interface QuarterStatsBundle {
+  fullStats: Record<string, unknown> | null;
+  q1Stats: Record<string, unknown> | null;
+  q2Stats: Record<string, unknown> | null;
+  q3Stats: Record<string, unknown> | null;
+  q4Stats: Record<string, unknown> | null;
+  filterIds: QuarterStatsFilterIds;
+}
+
+function normalizeFilterLabel(raw: unknown): string {
+  return String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function matchQuarterFilterKey(label: string): QuarterFilterKey | null {
+  if (!label) return null;
+  if (
+    label === 'q1' ||
+    label === '1q' ||
+    label === '1' ||
+    label.startsWith('1o q') ||
+    label.includes('1st') ||
+    label === 'quarto 1' ||
+    label === '1o quarto'
+  ) {
+    return 'q1';
+  }
+  if (
+    label === 'q2' ||
+    label === '2q' ||
+    label === '2' ||
+    label.startsWith('2o q') ||
+    label.includes('2nd') ||
+    label === 'quarto 2' ||
+    label === '2o quarto'
+  ) {
+    return 'q2';
+  }
+  if (
+    label === 'q3' ||
+    label === '3q' ||
+    label === '3' ||
+    label.startsWith('3o q') ||
+    label.includes('3rd') ||
+    label === 'quarto 3' ||
+    label === '3o quarto'
+  ) {
+    return 'q3';
+  }
+  if (
+    label === 'q4' ||
+    label === '4q' ||
+    label === '4' ||
+    label.startsWith('4o q') ||
+    label.includes('4th') ||
+    label === 'quarto 4' ||
+    label === '4o quarto'
+  ) {
+    return 'q4';
+  }
+  return null;
+}
+
+export function findQuarterStatsFilterIds(
   statsPayload: Record<string, unknown> | null
-): number | null {
+): QuarterStatsFilterIds {
+  const result: QuarterStatsFilterIds = {};
   if (!statsPayload || !Array.isArray(statsPayload.statisticsFilters)) {
-    return null;
+    return result;
   }
   for (const item of statsPayload.statisticsFilters) {
     if (!item || typeof item !== 'object') continue;
@@ -205,25 +276,13 @@ function findQ4StatsFilterId(
       typeof obj.filterId === 'number'
         ? obj.filterId
         : Number(obj.filterId);
-    const name = String(obj.name ?? '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .trim();
-    if (
-      Number.isFinite(filterId) &&
-      filterId > 0 &&
-      (name === 'q4' ||
-        name === '4q' ||
-        name === '4' ||
-        name.startsWith('4o q') ||
-        name.includes('4th') ||
-        name === 'quarto 4')
-    ) {
-      return filterId;
+    if (!Number.isFinite(filterId) || filterId <= 0) continue;
+    const key = matchQuarterFilterKey(normalizeFilterLabel(obj.name));
+    if (key && result[key] === undefined) {
+      result[key] = filterId;
     }
   }
-  return null;
+  return result;
 }
 
 /**
@@ -238,7 +297,7 @@ export async function fetchBasketballGameStats(
   try {
     const payload = await fetch365Json<Record<string, unknown>>(
       buildGameStatsUrl(gameId, filterId),
-      { timeoutMs: 5000, maxRetries: 1 }
+      { timeoutMs: 4500, maxRetries: 1 }
     );
     const stats = Array.isArray(payload?.statistics) ? payload.statistics : [];
     return stats.length > 0 ? payload : null;
@@ -247,40 +306,95 @@ export async function fetchBasketballGameStats(
   }
 }
 
+export async function fetchBasketballGameStatsByQuarters(
+  gameId: number,
+  options: { includeQ1Q3?: boolean } = {}
+): Promise<QuarterStatsBundle> {
+  const fullStats = await fetchBasketballGameStats(gameId);
+  if (!fullStats) {
+    return {
+      fullStats: null,
+      q1Stats: null,
+      q2Stats: null,
+      q3Stats: null,
+      q4Stats: null,
+      filterIds: {},
+    };
+  }
+  const filterIds = findQuarterStatsFilterIds(fullStats);
+  const includeQ1Q3 = options.includeQ1Q3 ?? true;
+
+  const [q1Stats, q2Stats, q3Stats, q4Stats] = await Promise.all([
+    includeQ1Q3 && filterIds.q1
+      ? fetchBasketballGameStats(gameId, filterIds.q1)
+      : Promise.resolve(null),
+    includeQ1Q3 && filterIds.q2
+      ? fetchBasketballGameStats(gameId, filterIds.q2)
+      : Promise.resolve(null),
+    includeQ1Q3 && filterIds.q3
+      ? fetchBasketballGameStats(gameId, filterIds.q3)
+      : Promise.resolve(null),
+    filterIds.q4
+      ? fetchBasketballGameStats(gameId, filterIds.q4)
+      : Promise.resolve(null),
+  ]);
+
+  return {
+    fullStats,
+    q1Stats,
+    q2Stats,
+    q3Stats,
+    q4Stats,
+    filterIds,
+  };
+}
+
 export async function fetchBasketballGameStatsWithQ4(
   gameId: number
 ): Promise<{
   fullStats: Record<string, unknown> | null;
   q4Stats: Record<string, unknown> | null;
 }> {
-  const fullStats = await fetchBasketballGameStats(gameId);
-  if (!fullStats) {
-    return { fullStats: null, q4Stats: null };
-  }
-  const q4FilterId = findQ4StatsFilterId(fullStats);
-  if (q4FilterId === null) {
-    return { fullStats, q4Stats: null };
-  }
-  const q4Stats = await fetchBasketballGameStats(gameId, q4FilterId);
-  return { fullStats, q4Stats };
+  const bundle = await fetchBasketballGameStatsByQuarters(gameId, {
+    includeQ1Q3: false,
+  });
+  return {
+    fullStats: bundle.fullStats,
+    q4Stats: bundle.q4Stats,
+  };
+}
+
+export interface MergeQuarterStatsOptions {
+  q1StatsPayload?: Record<string, unknown> | null;
+  q2StatsPayload?: Record<string, unknown> | null;
+  q3StatsPayload?: Record<string, unknown> | null;
 }
 
 export function mergeStatsIntoRawPayload(
   raw: Record<string, unknown>,
   statsPayload: Record<string, unknown> | null,
-  q4StatsPayload?: Record<string, unknown> | null
+  q4StatsPayload?: Record<string, unknown> | null,
+  quarterExtras?: MergeQuarterStatsOptions
 ): Record<string, unknown> {
-  const fullStatistics = Array.isArray(statsPayload?.statistics)
-    ? statsPayload.statistics
-    : [];
-  const q4Statistics = Array.isArray(q4StatsPayload?.statistics)
-    ? q4StatsPayload.statistics
-    : [];
+  const toArrStats = (payload?: Record<string, unknown> | null) =>
+    Array.isArray(payload?.statistics) ? payload!.statistics : [];
+
+  const fullStatistics = toArrStats(statsPayload);
+  const q1Statistics = toArrStats(quarterExtras?.q1StatsPayload);
+  const q2Statistics = toArrStats(quarterExtras?.q2StatsPayload);
+  const q3Statistics = toArrStats(quarterExtras?.q3StatsPayload);
+  const q4Statistics = toArrStats(q4StatsPayload);
   const statisticsFilters = Array.isArray(statsPayload?.statisticsFilters)
     ? statsPayload.statisticsFilters
     : undefined;
 
-  if (fullStatistics.length === 0 && q4Statistics.length === 0) {
+  if (
+    fullStatistics.length === 0 &&
+    q1Statistics.length === 0 &&
+    q2Statistics.length === 0 &&
+    q3Statistics.length === 0 &&
+    q4Statistics.length === 0
+  ) {
     return raw;
   }
 
@@ -289,18 +403,23 @@ export function mergeStatsIntoRawPayload(
       ? (raw.game as Record<string, unknown>)
       : null;
 
-  return {
-    ...raw,
+  const extraFields: Record<string, unknown> = {
     ...(fullStatistics.length > 0 ? { statistics: fullStatistics } : {}),
     ...(statisticsFilters ? { statisticsFilters } : {}),
+    ...(q1Statistics.length > 0 ? { q1Statistics } : {}),
+    ...(q2Statistics.length > 0 ? { q2Statistics } : {}),
+    ...(q3Statistics.length > 0 ? { q3Statistics } : {}),
     ...(q4Statistics.length > 0 ? { q4Statistics } : {}),
+  };
+
+  return {
+    ...raw,
+    ...extraFields,
     ...(rawGame
       ? {
           game: {
             ...rawGame,
-            ...(fullStatistics.length > 0 ? { statistics: fullStatistics } : {}),
-            ...(statisticsFilters ? { statisticsFilters } : {}),
-            ...(q4Statistics.length > 0 ? { q4Statistics } : {}),
+            ...extraFields,
           },
         }
       : {}),
