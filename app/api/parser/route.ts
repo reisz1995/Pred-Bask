@@ -56,6 +56,13 @@ const volumeSchema = {
     STL: { type: Type.INTEGER, nullable: true },
     BLK: { type: Type.INTEGER, nullable: true },
     PF: { type: Type.INTEGER, nullable: true },
+    SECOND_CHANCE_PTS: { type: Type.INTEGER, nullable: true },
+    PTS_IN_PAINT: { type: Type.INTEGER, nullable: true },
+    FAST_BREAK_PTS: { type: Type.INTEGER, nullable: true },
+    PTS_OFF_TO: { type: Type.INTEGER, nullable: true },
+    BIGGEST_LEAD: { type: Type.INTEGER, nullable: true },
+    TECH_FOULS: { type: Type.INTEGER, nullable: true },
+    FLAGRANT_FOULS: { type: Type.INTEGER, nullable: true },
   },
   required: [
     'FGM',
@@ -74,6 +81,13 @@ const volumeSchema = {
     'STL',
     'BLK',
     'PF',
+    'SECOND_CHANCE_PTS',
+    'PTS_IN_PAINT',
+    'FAST_BREAK_PTS',
+    'PTS_OFF_TO',
+    'BIGGEST_LEAD',
+    'TECH_FOULS',
+    'FLAGRANT_FOULS',
   ],
 };
 

@@ -11,6 +11,7 @@ Receba o JSON bruto de /web/games/ ou /web/game/ de qualquer liga de basquete do
    - FGM, FGA (arremessos de quadra totais convertidos e tentados; se a fonte der apenas 2P e 3P separados, calcule FGM = 2PM + 3PM e FGA = 2PA + 3PA)
    - 2PM, 2PA, 3PM, 3PA, FTM, FTA
    - OREB, DREB, REB, AST, TO, STL, BLK, PF
+   - SECOND_CHANCE_PTS (pontos de segunda chance), PTS_IN_PAINT (pontos no garrafão), FAST_BREAK_PTS (pontos de contra-ataque), PTS_OFF_TO (pontos pós turnovers), BIGGEST_LEAD (maior vantagem), TECH_FOULS (faltas técnicas), FLAGRANT_FOULS (faltas flagrantes / sem bola)
    - Proibido: Nunca inclua percentuais de aproveitamento (FG%, 3P%, FT%, eFG%, TS%).
 4. Checagem Matemática de Placar: Calcule reconstructed_points = (2PM * 2) + (3PM * 3) + FTM (ou ((FGM - 3PM) * 2) + (3PM * 3) + FTM). Se reconstructed_points divergir do score oficial do placar, defina "integrity_warning": true; caso contrário, false.
 5. Odds e Linhas de Totais: Extraia do objeto odds a linha principal de Over/Under (total_line) e as linhas alternativas (alt_lines) disponíveis, garantindo que todos os números estejam tipados como number (float/int) e nunca como string.`;
@@ -71,7 +72,14 @@ Converta o payload bruto da partida em um JSON único estritamente estruturado n
       "turnovers": { "<Mandante>": number | null, "<Visitante>": number | null },
       "steals": { "<Mandante>": number | null, "<Visitante>": number | null },
       "blocks": { "<Mandante>": number | null, "<Visitante>": number | null },
-      "personal_fouls": { "<Mandante>": number | null, "<Visitante>": number | null }
+      "personal_fouls": { "<Mandante>": number | null, "<Visitante>": number | null },
+      "pontos_segunda_chance": { "<Mandante>": number | null, "<Visitante>": number | null },
+      "pontos_no_garrafao": { "<Mandante>": number | null, "<Visitante>": number | null },
+      "pontos_contra_ataque": { "<Mandante>": number | null, "<Visitante>": number | null },
+      "pontos_pos_turnovers": { "<Mandante>": number | null, "<Visitante>": number | null },
+      "maior_vantagem_pts": { "<Mandante>": number | null, "<Visitante>": number | null },
+      "faltas_tecnicas": { "<Mandante>": number | null, "<Visitante>": number | null },
+      "faltas_flagrantes": { "<Mandante>": number | null, "<Visitante>": number | null }
     }
   },
   "season_context": {
@@ -100,6 +108,8 @@ export const COLLECTOR_ENDPOINT_SPEC = {
     'https://webws.365scores.com/web/games/allscores/?appTypeId=5&langId=31&timezoneName=America%2FFortaleza&userCountryId=21&sports=2&startDate=DD/MM/YYYY&endDate=DD/MM/YYYY',
   game:
     'https://webws.365scores.com/web/game/?appTypeId=5&langId=31&timezoneName=America%2FFortaleza&userCountryId=21&gameId={GAME_ID}',
+  gameStats:
+    'https://webws.365scores.com/web/game/stats/?appTypeId=5&langId=31&timezoneName=America%2FFortaleza&userCountryId=21&games={GAME_ID}',
   betsLines:
     'https://webws.365scores.com/web/bets/lines/?appTypeId=5&langId=31&timezoneName=America%2FFortaleza&userCountryId=1&games={GAME_ID}&withAllLines=true',
   standings:

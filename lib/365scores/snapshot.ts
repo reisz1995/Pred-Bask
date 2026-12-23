@@ -67,6 +67,13 @@ export interface SnapshotPayload {
     blocks: Record<string, number | null>;
     personal_fouls: Record<string, number | null>;
     bonus?: Record<string, boolean>;
+    pontos_segunda_chance?: Record<string, number | null>;
+    pontos_no_garrafao?: Record<string, number | null>;
+    pontos_contra_ataque?: Record<string, number | null>;
+    pontos_pos_turnovers?: Record<string, number | null>;
+    maior_vantagem_pts?: Record<string, number | null>;
+    faltas_tecnicas?: Record<string, number | null>;
+    faltas_flagrantes?: Record<string, number | null>;
   };
   estatisticas_quarto_4?: {
     fg: Record<string, string>;
@@ -83,6 +90,13 @@ export interface SnapshotPayload {
     personal_fouls: Record<string, number>;
     team_fouls_q4?: Record<string, number>;
     tempos_limite: Record<string, number>;
+    pontos_segunda_chance?: Record<string, number | null>;
+    pontos_no_garrafao?: Record<string, number | null>;
+    pontos_contra_ataque?: Record<string, number | null>;
+    pontos_pos_turnovers?: Record<string, number | null>;
+    maior_vantagem_pts?: Record<string, number | null>;
+    faltas_tecnicas?: Record<string, number | null>;
+    faltas_flagrantes?: Record<string, number | null>;
   };
   contexto_adicional?: {
     probabilidade_vitoria?: Record<string, string>;
@@ -762,6 +776,197 @@ function analyzePlayByPlay(
   };
 }
 
+function parseSplitInt(rawVal: unknown): { made: number; att: number } | null {
+  if (typeof rawVal !== 'string') return null;
+  const cleaned = rawVal.replace(/\([^)]*\)/g, '').trim();
+  const match = cleaned.match(/(\d+)\s*[\/\-]\s*(\d+)/);
+  if (!match) return null;
+  return {
+    made: parseInt(match[1], 10),
+    att: parseInt(match[2], 10),
+  };
+}
+
+function optionalPair(
+  homeName: string,
+  awayName: string,
+  hVal: number | null | undefined,
+  aVal: number | null | undefined
+): Record<string, number | null> | undefined {
+  const h = typeof hVal === 'number' && Number.isFinite(hVal) ? hVal : null;
+  const a = typeof aVal === 'number' && Number.isFinite(aVal) ? aVal : null;
+  if (h === null && a === null) return undefined;
+  return { [homeName]: h, [awayName]: a };
+}
+
+function extractQ4StatsFromGameStats(
+  normalized: NormalizedBasketballGame,
+  rawPayload?: Record<string, unknown> | null
+): {
+  extras: {
+    pontos_segunda_chance?: Record<string, number | null>;
+    pontos_no_garrafao?: Record<string, number | null>;
+    pontos_contra_ataque?: Record<string, number | null>;
+    pontos_pos_turnovers?: Record<string, number | null>;
+    maior_vantagem_pts?: Record<string, number | null>;
+    faltas_tecnicas?: Record<string, number | null>;
+    faltas_flagrantes?: Record<string, number | null>;
+  };
+  fullQ4: SnapshotPayload['estatisticas_quarto_4'] | undefined;
+} {
+  const rawGame = asObj(rawPayload?.game) ?? asObj(rawPayload);
+  const q4List = asArr(rawGame?.q4Statistics ?? rawPayload?.q4Statistics);
+  if (q4List.length === 0) {
+    return { extras: {}, fullQ4: undefined };
+  }
+
+  const homeId = normalized.home_team.id;
+  const awayId = normalized.away_team.id;
+  const homeName = normalized.home_team.name;
+  const awayName = normalized.away_team.name;
+
+  const makeEmpty = () => ({
+    fgm: null as number | null,
+    fga: null as number | null,
+    p3m: null as number | null,
+    p3a: null as number | null,
+    ftm: null as number | null,
+    fta: null as number | null,
+    reb: null as number | null,
+    oreb: null as number | null,
+    dreb: null as number | null,
+    ast: null as number | null,
+    stl: null as number | null,
+    blk: null as number | null,
+    to: null as number | null,
+    pf: null as number | null,
+    secondChance: null as number | null,
+    paint: null as number | null,
+    fastBreak: null as number | null,
+    offTo: null as number | null,
+    biggestLead: null as number | null,
+    techFouls: null as number | null,
+    flagrantFouls: null as number | null,
+  });
+
+  const home = makeEmpty();
+  const away = makeEmpty();
+
+  for (const item of q4List) {
+    const stat = asObj(item);
+    if (!stat) continue;
+    const compId = Number(stat.competitorId);
+    const target = compId === homeId ? home : compId === awayId ? away : null;
+    if (!target) continue;
+    const statId = Number(stat.id ?? stat.type);
+    const val = stat.value ?? stat.displayValue;
+
+    switch (statId) {
+      case 5: {
+        const sp = parseSplitInt(val);
+        if (sp) {
+          target.fgm = sp.made;
+          target.fga = sp.att;
+        }
+        break;
+      }
+      case 9: {
+        const sp = parseSplitInt(val);
+        if (sp) {
+          target.p3m = sp.made;
+          target.p3a = sp.att;
+        }
+        break;
+      }
+      case 13: {
+        const sp = parseSplitInt(val);
+        if (sp) {
+          target.ftm = sp.made;
+          target.fta = sp.att;
+        }
+        break;
+      }
+      case 15: target.oreb = toNum(val); break;
+      case 16: target.dreb = toNum(val); break;
+      case 17: target.reb = toNum(val); break;
+      case 18: target.ast = toNum(val); break;
+      case 19: target.stl = toNum(val); break;
+      case 20: target.to = toNum(val); break;
+      case 21: target.blk = toNum(val); break;
+      case 22: target.pf = toNum(val); break;
+      case 24: target.fastBreak = toNum(val); break;
+      case 26: target.offTo = toNum(val); break;
+      case 30: target.techFouls = toNum(val); break;
+      case 31: target.paint = toNum(val); break;
+      case 32: target.secondChance = toNum(val); break;
+      case 33: target.biggestLead = toNum(val); break;
+      case 34: target.flagrantFouls = toNum(val); break;
+      default: break;
+    }
+  }
+
+  const p2m = (t: ReturnType<typeof makeEmpty>) =>
+    t.fgm !== null && t.p3m !== null ? Math.max(0, t.fgm - t.p3m) : null;
+  const p2a = (t: ReturnType<typeof makeEmpty>) =>
+    t.fga !== null && t.p3a !== null ? Math.max(0, t.fga - t.p3a) : null;
+
+  const extras = {
+    ...(optionalPair(homeName, awayName, home.secondChance, away.secondChance)
+      ? { pontos_segunda_chance: optionalPair(homeName, awayName, home.secondChance, away.secondChance) }
+      : {}),
+    ...(optionalPair(homeName, awayName, home.paint, away.paint)
+      ? { pontos_no_garrafao: optionalPair(homeName, awayName, home.paint, away.paint) }
+      : {}),
+    ...(optionalPair(homeName, awayName, home.fastBreak, away.fastBreak)
+      ? { pontos_contra_ataque: optionalPair(homeName, awayName, home.fastBreak, away.fastBreak) }
+      : {}),
+    ...(optionalPair(homeName, awayName, home.offTo, away.offTo)
+      ? { pontos_pos_turnovers: optionalPair(homeName, awayName, home.offTo, away.offTo) }
+      : {}),
+    ...(optionalPair(homeName, awayName, home.biggestLead, away.biggestLead)
+      ? { maior_vantagem_pts: optionalPair(homeName, awayName, home.biggestLead, away.biggestLead) }
+      : {}),
+    ...(optionalPair(homeName, awayName, home.techFouls, away.techFouls)
+      ? { faltas_tecnicas: optionalPair(homeName, awayName, home.techFouls, away.techFouls) }
+      : {}),
+    ...(optionalPair(homeName, awayName, home.flagrantFouls, away.flagrantFouls)
+      ? { faltas_flagrantes: optionalPair(homeName, awayName, home.flagrantFouls, away.flagrantFouls) }
+      : {}),
+  };
+
+  const fullQ4: SnapshotPayload['estatisticas_quarto_4'] = {
+    fg: {
+      [homeName]: formatPct(home.fgm, home.fga),
+      [awayName]: formatPct(away.fgm, away.fga),
+    },
+    '2pt': {
+      [homeName]: formatPct(p2m(home), p2a(home)),
+      [awayName]: formatPct(p2m(away), p2a(away)),
+    },
+    '3fg': {
+      [homeName]: formatPct(home.p3m, home.p3a),
+      [awayName]: formatPct(away.p3m, away.p3a),
+    },
+    ft: {
+      [homeName]: formatPct(home.ftm, home.fta),
+      [awayName]: formatPct(away.ftm, away.fta),
+    },
+    rebotes: { [homeName]: home.reb ?? 0, [awayName]: away.reb ?? 0 },
+    rebotes_ofensivos: { [homeName]: home.oreb ?? 0, [awayName]: away.oreb ?? 0 },
+    rebotes_defensivos: { [homeName]: home.dreb ?? 0, [awayName]: away.dreb ?? 0 },
+    assistencias: { [homeName]: home.ast ?? 0, [awayName]: away.ast ?? 0 },
+    steals: { [homeName]: home.stl ?? 0, [awayName]: away.stl ?? 0 },
+    blocks: { [homeName]: home.blk ?? 0, [awayName]: away.blk ?? 0 },
+    turnovers: { [homeName]: home.to ?? 0, [awayName]: away.to ?? 0 },
+    personal_fouls: { [homeName]: home.pf ?? 0, [awayName]: away.pf ?? 0 },
+    team_fouls_q4: { [homeName]: home.pf ?? 0, [awayName]: away.pf ?? 0 },
+    tempos_limite: { [homeName]: 0, [awayName]: 0 },
+    ...extras,
+  };
+
+  return { extras, fullQ4 };
+}
+
 export function buildSnapshotDocument(
   normalized: NormalizedBasketballGame,
   rawPayload?: Record<string, unknown> | null,
@@ -827,6 +1032,14 @@ export function buildSnapshotDocument(
 
   const spreadAnd4Q = extractSpreadAnd4Q(normalized, rawPayload);
   const pbpInsights = analyzePlayByPlay(normalized, pbpPayload ?? null);
+  const q4Official = extractQ4StatsFromGameStats(normalized, rawPayload);
+  const resolvedQ4Stats: SnapshotPayload['estatisticas_quarto_4'] | undefined =
+    pbpInsights.estatisticas_quarto_4
+      ? {
+          ...pbpInsights.estatisticas_quarto_4,
+          ...q4Official.extras,
+        }
+      : q4Official.fullQ4;
   const feedBonus = extractFeedBonus(normalized, rawPayload);
   const resolvedBonus = feedBonus ?? pbpInsights.bonus_q4;
 
@@ -940,10 +1153,29 @@ export function buildSnapshotDocument(
         [away.name]: ab.PF,
       },
       ...(resolvedBonus ? { bonus: resolvedBonus } : {}),
+      ...(optionalPair(home.name, away.name, hb.SECOND_CHANCE_PTS, ab.SECOND_CHANCE_PTS)
+        ? { pontos_segunda_chance: optionalPair(home.name, away.name, hb.SECOND_CHANCE_PTS, ab.SECOND_CHANCE_PTS) }
+        : {}),
+      ...(optionalPair(home.name, away.name, hb.PTS_IN_PAINT, ab.PTS_IN_PAINT)
+        ? { pontos_no_garrafao: optionalPair(home.name, away.name, hb.PTS_IN_PAINT, ab.PTS_IN_PAINT) }
+        : {}),
+      ...(optionalPair(home.name, away.name, hb.FAST_BREAK_PTS, ab.FAST_BREAK_PTS)
+        ? { pontos_contra_ataque: optionalPair(home.name, away.name, hb.FAST_BREAK_PTS, ab.FAST_BREAK_PTS) }
+        : {}),
+      ...(optionalPair(home.name, away.name, hb.PTS_OFF_TO, ab.PTS_OFF_TO)
+        ? { pontos_pos_turnovers: optionalPair(home.name, away.name, hb.PTS_OFF_TO, ab.PTS_OFF_TO) }
+        : {}),
+      ...(optionalPair(home.name, away.name, hb.BIGGEST_LEAD, ab.BIGGEST_LEAD)
+        ? { maior_vantagem_pts: optionalPair(home.name, away.name, hb.BIGGEST_LEAD, ab.BIGGEST_LEAD) }
+        : {}),
+      ...(optionalPair(home.name, away.name, hb.TECH_FOULS, ab.TECH_FOULS)
+        ? { faltas_tecnicas: optionalPair(home.name, away.name, hb.TECH_FOULS, ab.TECH_FOULS) }
+        : {}),
+      ...(optionalPair(home.name, away.name, hb.FLAGRANT_FOULS, ab.FLAGRANT_FOULS)
+        ? { faltas_flagrantes: optionalPair(home.name, away.name, hb.FLAGRANT_FOULS, ab.FLAGRANT_FOULS) }
+        : {}),
     },
-    ...(pbpInsights.estatisticas_quarto_4
-      ? { estatisticas_quarto_4: pbpInsights.estatisticas_quarto_4 }
-      : {}),
+    ...(resolvedQ4Stats ? { estatisticas_quarto_4: resolvedQ4Stats } : {}),
     ...(contexto ? { contexto_adicional: contexto } : {}),
   };
 

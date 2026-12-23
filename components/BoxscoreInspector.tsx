@@ -94,6 +94,13 @@ const VOLUME_STAT_ROWS: Array<{
   { key: 'STL', label: 'STL', description: 'Roubos de bola' },
   { key: 'BLK', label: 'BLK', description: 'Tocos / bloqueios' },
   { key: 'PF', label: 'PF', description: 'Faltas pessoais' },
+  { key: 'SECOND_CHANCE_PTS', label: '2ND', description: 'Pontos de segunda chance' },
+  { key: 'PTS_IN_PAINT', label: 'PITP', description: 'Pontos no garrafão' },
+  { key: 'FAST_BREAK_PTS', label: 'FB', description: 'Pontos de contra-ataque' },
+  { key: 'PTS_OFF_TO', label: 'POTO', description: 'Pontos pós turnovers' },
+  { key: 'BIGGEST_LEAD', label: 'LEAD', description: 'Maior vantagem' },
+  { key: 'TECH_FOULS', label: 'TECH', description: 'Faltas técnicas' },
+  { key: 'FLAGRANT_FOULS', label: 'FLAG', description: 'Faltas flagrantes' },
 ];
 
 export default function BoxscoreInspector({
@@ -817,7 +824,7 @@ export default function BoxscoreInspector({
               Boxscore Volume Padronizado
             </h3>
             <p className="mt-1 text-xs text-slate-500">
-              Contagens absolutas de volume extraídas do /web/game/.
+              Contagens absolutas extraídas de /web/game/ e /web/game/stats/.
             </p>
           </div>
 
@@ -842,7 +849,7 @@ export default function BoxscoreInspector({
                     className="h-9 hover:bg-slate-50 transition-colors"
                   >
                     <td className="py-1.5 font-mono text-xs font-semibold text-slate-900">
-                      {row.key}
+                      {row.label}
                     </td>
                     <td className="py-1.5 text-xs text-slate-600">
                       {row.description}

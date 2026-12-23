@@ -192,6 +192,22 @@ function sanitizeTeamNumberMap(
   };
 }
 
+function sanitizeOptionalTeamNumberMap(
+  raw: unknown,
+  home: string,
+  away: string
+): Record<string, number | null> | undefined {
+  const obj = asObj(raw);
+  if (!obj) return undefined;
+  const hVal = toNum(obj[home] ?? obj.home);
+  const aVal = toNum(obj[away] ?? obj.away);
+  if (hVal === null && aVal === null) return undefined;
+  return {
+    [home]: hVal,
+    [away]: aVal,
+  };
+}
+
 function sanitizeTeamIntMap(
   raw: unknown,
   home: string,
@@ -395,11 +411,41 @@ function sanitizeSnapshotPayload(
       'blocks',
       'personal_fouls',
       'bonus',
+      'pontos_segunda_chance',
+      'pontos_no_garrafao',
+      'pontos_contra_ataque',
+      'pontos_pos_turnovers',
+      'maior_vantagem_pts',
+      'faltas_tecnicas',
+      'faltas_flagrantes',
     ]),
     `${prefix}.estatisticas_boxscore`
   );
 
   const bonus = sanitizeBonusMap(rawBox?.bonus, home, away);
+  const optBoxExtras = {
+    ...(sanitizeOptionalTeamNumberMap(rawBox?.pontos_segunda_chance, home, away)
+      ? { pontos_segunda_chance: sanitizeOptionalTeamNumberMap(rawBox?.pontos_segunda_chance, home, away) }
+      : {}),
+    ...(sanitizeOptionalTeamNumberMap(rawBox?.pontos_no_garrafao, home, away)
+      ? { pontos_no_garrafao: sanitizeOptionalTeamNumberMap(rawBox?.pontos_no_garrafao, home, away) }
+      : {}),
+    ...(sanitizeOptionalTeamNumberMap(rawBox?.pontos_contra_ataque, home, away)
+      ? { pontos_contra_ataque: sanitizeOptionalTeamNumberMap(rawBox?.pontos_contra_ataque, home, away) }
+      : {}),
+    ...(sanitizeOptionalTeamNumberMap(rawBox?.pontos_pos_turnovers, home, away)
+      ? { pontos_pos_turnovers: sanitizeOptionalTeamNumberMap(rawBox?.pontos_pos_turnovers, home, away) }
+      : {}),
+    ...(sanitizeOptionalTeamNumberMap(rawBox?.maior_vantagem_pts, home, away)
+      ? { maior_vantagem_pts: sanitizeOptionalTeamNumberMap(rawBox?.maior_vantagem_pts, home, away) }
+      : {}),
+    ...(sanitizeOptionalTeamNumberMap(rawBox?.faltas_tecnicas, home, away)
+      ? { faltas_tecnicas: sanitizeOptionalTeamNumberMap(rawBox?.faltas_tecnicas, home, away) }
+      : {}),
+    ...(sanitizeOptionalTeamNumberMap(rawBox?.faltas_flagrantes, home, away)
+      ? { faltas_flagrantes: sanitizeOptionalTeamNumberMap(rawBox?.faltas_flagrantes, home, away) }
+      : {}),
+  };
 
   const estatisticas_boxscore: SnapshotPayload['estatisticas_boxscore'] = {
     fg: sanitizeTeamStringMap(rawBox?.fg, home, away),
@@ -414,6 +460,7 @@ function sanitizeSnapshotPayload(
     blocks: sanitizeTeamNumberMap(rawBox?.blocks, home, away),
     personal_fouls: sanitizeTeamNumberMap(rawBox?.personal_fouls, home, away),
     ...(bonus ? { bonus } : {}),
+    ...optBoxExtras,
   };
 
   // Estatísticas Quarto 4 opcionais (whitelisted)
@@ -459,6 +506,27 @@ function sanitizeSnapshotPayload(
             home,
             away
           ),
+          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_segunda_chance, home, away)
+            ? { pontos_segunda_chance: sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_segunda_chance, home, away) }
+            : {}),
+          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_no_garrafao, home, away)
+            ? { pontos_no_garrafao: sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_no_garrafao, home, away) }
+            : {}),
+          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_contra_ataque, home, away)
+            ? { pontos_contra_ataque: sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_contra_ataque, home, away) }
+            : {}),
+          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_pos_turnovers, home, away)
+            ? { pontos_pos_turnovers: sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_pos_turnovers, home, away) }
+            : {}),
+          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.maior_vantagem_pts, home, away)
+            ? { maior_vantagem_pts: sanitizeOptionalTeamNumberMap(rawQ4Stats.maior_vantagem_pts, home, away) }
+            : {}),
+          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.faltas_tecnicas, home, away)
+            ? { faltas_tecnicas: sanitizeOptionalTeamNumberMap(rawQ4Stats.faltas_tecnicas, home, away) }
+            : {}),
+          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.faltas_flagrantes, home, away)
+            ? { faltas_flagrantes: sanitizeOptionalTeamNumberMap(rawQ4Stats.faltas_flagrantes, home, away) }
+            : {}),
         }
       : undefined;
 

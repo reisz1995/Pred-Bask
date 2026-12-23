@@ -137,6 +137,13 @@ function emptyBoxscore(): BoxscoreVolume {
     STL: null,
     BLK: null,
     PF: null,
+    SECOND_CHANCE_PTS: null,
+    PTS_IN_PAINT: null,
+    FAST_BREAK_PTS: null,
+    PTS_OFF_TO: null,
+    BIGGEST_LEAD: null,
+    TECH_FOULS: null,
+    FLAGRANT_FOULS: null,
   };
 }
 
@@ -292,10 +299,13 @@ function isPercentageStat(normName: string): boolean {
   );
 }
 
-function applyStatToBox(box: BoxscoreVolume, rawName: string, valRaw: unknown, accumulate = false) {
-  const norm = normalizeLabel(rawName);
-  if (!norm || isPercentageStat(norm)) return;
-
+function applyStatToBox(
+  box: BoxscoreVolume,
+  rawName: string,
+  valRaw: unknown,
+  accumulate = false,
+  statId: number | null = null
+) {
   const addInt = (key: keyof BoxscoreVolume, n: number | null) => {
     if (n === null) return;
     if (accumulate) {
@@ -304,6 +314,158 @@ function applyStatToBox(box: BoxscoreVolume, rawName: string, valRaw: unknown, a
       box[key] = n;
     }
   };
+
+  // Prioritize official 365Scores numeric stat ID / player stat type when available
+  // so localized labels (e.g., "Faltas sem bola" for Flagrant Fouls) never collide.
+  if (statId !== null) {
+    switch (statId) {
+      case 5: {
+        const parsed = parseMadeAttempted(valRaw);
+        addInt('FGM', parsed.made);
+        addInt('FGA', parsed.attempted);
+        return;
+      }
+      case 9: {
+        const parsed = parseMadeAttempted(valRaw);
+        addInt('3PM', parsed.made);
+        addInt('3PA', parsed.attempted);
+        return;
+      }
+      case 13: {
+        const parsed = parseMadeAttempted(valRaw);
+        addInt('FTM', parsed.made);
+        addInt('FTA', parsed.attempted);
+        return;
+      }
+      case 15:
+        addInt('OREB', toInt(valRaw));
+        return;
+      case 16:
+        addInt('DREB', toInt(valRaw));
+        return;
+      case 17:
+        addInt('REB', toInt(valRaw));
+        return;
+      case 18:
+        addInt('AST', toInt(valRaw));
+        return;
+      case 19:
+        addInt('STL', toInt(valRaw));
+        return;
+      case 20:
+        addInt('TO', toInt(valRaw));
+        return;
+      case 21:
+        addInt('BLK', toInt(valRaw));
+        return;
+      case 22:
+        addInt('PF', toInt(valRaw));
+        return;
+      case 24:
+        addInt('FAST_BREAK_PTS', toInt(valRaw));
+        return;
+      case 26:
+        addInt('PTS_OFF_TO', toInt(valRaw));
+        return;
+      case 30:
+        addInt('TECH_FOULS', toInt(valRaw));
+        return;
+      case 31:
+        addInt('PTS_IN_PAINT', toInt(valRaw));
+        return;
+      case 32:
+        addInt('SECOND_CHANCE_PTS', toInt(valRaw));
+        return;
+      case 33:
+        addInt('BIGGEST_LEAD', toInt(valRaw));
+        return;
+      case 34:
+        addInt('FLAGRANT_FOULS', toInt(valRaw));
+        return;
+      case 1: // Minutos
+      case 2: // Pontos
+      case 23: // Plus/Minus
+        return;
+      default:
+        break;
+    }
+  }
+
+  const norm = normalizeLabel(rawName);
+  if (!norm || isPercentageStat(norm)) return;
+
+  // Composite / advanced team stats checked BEFORE generic matches (turnovers / fouls)
+  if (
+    norm.includes('segunda chance') ||
+    norm.includes('second chance') ||
+    norm.includes('2nd chance') ||
+    norm.includes('2a chance')
+  ) {
+    addInt('SECOND_CHANCE_PTS', toInt(valRaw));
+    return;
+  }
+
+  if (
+    norm.includes('garrafao') ||
+    norm.includes('in the paint') ||
+    norm.includes('points in paint') ||
+    norm === 'pitp'
+  ) {
+    addInt('PTS_IN_PAINT', toInt(valRaw));
+    return;
+  }
+
+  if (
+    norm.includes('contra ataque') ||
+    norm.includes('contra-ataque') ||
+    norm.includes('fast break') ||
+    norm.includes('fastbreak')
+  ) {
+    addInt('FAST_BREAK_PTS', toInt(valRaw));
+    return;
+  }
+
+  if (
+    norm.includes('pos turnover') ||
+    norm.includes('apos turnover') ||
+    norm.includes('off turnover') ||
+    norm.includes('de turnover') ||
+    norm.includes('pts off to') ||
+    norm.includes('points off to')
+  ) {
+    addInt('PTS_OFF_TO', toInt(valRaw));
+    return;
+  }
+
+  if (
+    norm.includes('maior vantagem') ||
+    norm.includes('biggest lead') ||
+    norm.includes('largest lead') ||
+    norm === 'vantagem'
+  ) {
+    addInt('BIGGEST_LEAD', toInt(valRaw));
+    return;
+  }
+
+  if (
+    norm.includes('falta tecnica') ||
+    norm.includes('faltas tecnicas') ||
+    norm.includes('technical foul') ||
+    norm.includes('tech foul')
+  ) {
+    addInt('TECH_FOULS', toInt(valRaw));
+    return;
+  }
+
+  if (
+    norm.includes('flagrant') ||
+    norm.includes('flagrante') ||
+    norm.includes('faltas sem bola') ||
+    norm.includes('falta sem bola')
+  ) {
+    addInt('FLAGRANT_FOULS', toInt(valRaw));
+    return;
+  }
 
   // 3-Pointers
   if (
@@ -482,11 +644,13 @@ function applyStatToBox(box: BoxscoreVolume, rawName: string, valRaw: unknown, a
     return;
   }
 
-  // Personal Fouls
+  // Personal Fouls (strictly personal/generic, excluding technical/flagrant checked above)
   if (
-    norm.includes('faltas') ||
+    norm.includes('falta pessoal') ||
+    norm.includes('faltas pessoais') ||
     norm.includes('personal foul') ||
-    norm.includes('fouls') ||
+    norm === 'faltas' ||
+    norm === 'fouls' ||
     norm === 'pf'
   ) {
     addInt('PF', toInt(valRaw));
@@ -536,9 +700,10 @@ function extractBoxscoreVolume(
       const stat = asObj(item);
       if (!stat) continue;
       const rawName = String(stat.name ?? stat.shortName ?? '').trim();
-      if (!rawName) continue;
+      const statId = toInt(stat.id ?? stat.type);
+      if (!rawName && statId === null) continue;
       const valRaw = stat.value ?? stat.displayValue ?? stat.total;
-      applyStatToBox(box, rawName, valRaw, false);
+      applyStatToBox(box, rawName, valRaw, false, statId);
     }
   } else {
     // Fallback: aggregate player-level boxscore from competitor.lineups.members[].stats (standard in 365Scores /web/game/)
@@ -556,11 +721,12 @@ function extractBoxscoreVolume(
         const stat = asObj(item);
         if (!stat) continue;
         const rawName = String(stat.name ?? stat.shortName ?? '').trim();
-        if (!rawName) continue;
+        const statId = toInt(stat.type ?? stat.id);
+        if (!rawName && statId === null) continue;
         const valRaw = stat.value ?? stat.displayValue;
         sawStats = true;
 
-        if (isPointsStat(normalizeLabel(rawName))) {
+        if (statId === 2 || isPointsStat(normalizeLabel(rawName))) {
           const pts = toInt(valRaw);
           if (pts !== null) {
             pointsSum += pts;
@@ -569,7 +735,7 @@ function extractBoxscoreVolume(
           continue;
         }
 
-        applyStatToBox(box, rawName, valRaw, true);
+        applyStatToBox(box, rawName, valRaw, true, statId);
       }
     }
 

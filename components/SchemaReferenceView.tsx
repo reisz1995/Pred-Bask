@@ -125,6 +125,36 @@ export default function SchemaReferenceView() {
           <div className="border border-slate-200 rounded-md p-4">
             <div className="flex items-center justify-between gap-4">
               <span className="text-xs font-semibold text-slate-900">
+                Estatísticas Oficiais por Equipe &amp; Q4 (game/stats)
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopy('gameStats', COLLECTOR_ENDPOINT_SPEC.gameStats)
+                }
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                {copiedId === 'gameStats' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                    Copiado
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copiar URL
+                  </>
+                )}
+              </button>
+            </div>
+            <p className="mt-2 font-mono text-xs text-slate-700 break-all bg-slate-50 p-2.5 rounded">
+              GET {COLLECTOR_ENDPOINT_SPEC.gameStats}
+            </p>
+          </div>
+
+          <div className="border border-slate-200 rounded-md p-4">
+            <div className="flex items-center justify-between gap-4">
+              <span className="text-xs font-semibold text-slate-900">
                 Linhas de Odds, Totais Alternativos e Spread (bets/lines)
               </span>
               <button

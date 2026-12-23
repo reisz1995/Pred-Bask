@@ -3,8 +3,10 @@ import {
   extractPlayByPlayFeedUrl,
   fetchBasketballGameDetail,
   fetchBasketballGameOdds,
+  fetchBasketballGameStatsWithQ4,
   fetchPlayByPlay,
   mergeBetsIntoRawPayload,
+  mergeStatsIntoRawPayload,
   sleep,
 } from '@/lib/365scores/collector';
 import { mapStatus, normalizeGamePayload } from '@/lib/365scores/normalizer';
@@ -189,29 +191,37 @@ export async function POST(req: NextRequest) {
             });
 
             try {
-              // Fetch síncrono paralelo de detalhes/boxscore e odds no mesmo timestamp
-              let [rawDetail, betsPayload] = await Promise.all([
+              // Fetch síncrono paralelo de detalhes/boxscore, estatísticas oficiais e odds no mesmo timestamp
+              let [rawDetail, betsPayload, statsBundle] = await Promise.all([
                 fetchBasketballGameDetail(gameId),
                 fetchBasketballGameOdds(gameId),
+                fetchBasketballGameStatsWithQ4(gameId),
               ]);
 
-              let raw = mergeBetsIntoRawPayload(rawDetail, betsPayload);
+              let raw = mergeStatsIntoRawPayload(
+                mergeBetsIntoRawPayload(rawDetail, betsPayload),
+                statsBundle.fullStats,
+                statsBundle.q4Stats
+              );
               let normalized = normalizeGamePayload(raw);
 
               if (normalized.status === 'live' && normalized.score_mismatch) {
                 await sleep(300);
-                const [retryDetail, retryBets] = await Promise.all([
+                const [retryDetail, retryBets, retryStats] = await Promise.all([
                   fetchBasketballGameDetail(gameId),
                   fetchBasketballGameOdds(gameId),
+                  fetchBasketballGameStatsWithQ4(gameId),
                 ]);
-                const retryRaw = mergeBetsIntoRawPayload(
-                  retryDetail,
-                  retryBets ?? betsPayload
+                const retryRaw = mergeStatsIntoRawPayload(
+                  mergeBetsIntoRawPayload(retryDetail, retryBets ?? betsPayload),
+                  retryStats.fullStats ?? statsBundle.fullStats,
+                  retryStats.q4Stats ?? statsBundle.q4Stats
                 );
                 const retryNormalized = normalizeGamePayload(retryRaw);
                 if (!retryNormalized.score_mismatch) {
                   rawDetail = retryDetail;
                   betsPayload = retryBets;
+                  statsBundle = retryStats;
                   raw = retryRaw;
                   normalized = retryNormalized;
                 }

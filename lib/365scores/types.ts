@@ -23,6 +23,13 @@ export interface BoxscoreVolume {
   STL: number | null;
   BLK: number | null;
   PF: number | null;
+  SECOND_CHANCE_PTS: number | null;
+  PTS_IN_PAINT: number | null;
+  FAST_BREAK_PTS: number | null;
+  PTS_OFF_TO: number | null;
+  BIGGEST_LEAD: number | null;
+  TECH_FOULS: number | null;
+  FLAGRANT_FOULS: number | null;
 }
 
 export type IntegrityStatus = 'ok' | 'mismatch' | 'unverifiable';

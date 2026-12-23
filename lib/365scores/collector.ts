@@ -99,6 +99,13 @@ export function buildBetLinesUrl(gameId: number, userCountryId = 1): string {
   return `${BASE_URL}/bets/lines/?appTypeId=5&langId=31&timezoneName=America%2FFortaleza&userCountryId=${userCountryId}&games=${gameId}&withAllLines=true`;
 }
 
+export function buildGameStatsUrl(gameId: number, filterId?: number): string {
+  const base = `${BASE_URL}/game/stats/?appTypeId=5&langId=31&timezoneName=America%2FFortaleza&userCountryId=21&games=${gameId}`;
+  return typeof filterId === 'number' && Number.isFinite(filterId)
+    ? `${base}&filterId=${filterId}`
+    : base;
+}
+
 export async function fetchCurrentBasketballGames() {
   const url = buildCurrentGamesUrl();
   return fetch365Json<Record<string, unknown>>(url);
@@ -179,6 +186,121 @@ export function mergeBetsIntoRawPayload(
           game: {
             ...rawGame,
             betsLines: lines,
+          },
+        }
+      : {}),
+  };
+}
+
+function findQ4StatsFilterId(
+  statsPayload: Record<string, unknown> | null
+): number | null {
+  if (!statsPayload || !Array.isArray(statsPayload.statisticsFilters)) {
+    return null;
+  }
+  for (const item of statsPayload.statisticsFilters) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const filterId =
+      typeof obj.filterId === 'number'
+        ? obj.filterId
+        : Number(obj.filterId);
+    const name = String(obj.name ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+    if (
+      Number.isFinite(filterId) &&
+      filterId > 0 &&
+      (name === 'q4' ||
+        name === '4q' ||
+        name === '4' ||
+        name.startsWith('4o q') ||
+        name.includes('4th') ||
+        name === 'quarto 4')
+    ) {
+      return filterId;
+    }
+  }
+  return null;
+}
+
+/**
+ * Busca estatísticas oficiais por equipe no endpoint /web/game/stats/,
+ * que retorna métricas avançadas da NBA/NCAAB ausentes no lineups do /web/game/
+ * (ex.: Pontos de Segunda Chance, Garrafão, Contra-Ataque, Pós-Turnovers, Vantagem).
+ */
+export async function fetchBasketballGameStats(
+  gameId: number,
+  filterId?: number
+): Promise<Record<string, unknown> | null> {
+  try {
+    const payload = await fetch365Json<Record<string, unknown>>(
+      buildGameStatsUrl(gameId, filterId),
+      { timeoutMs: 5000, maxRetries: 1 }
+    );
+    const stats = Array.isArray(payload?.statistics) ? payload.statistics : [];
+    return stats.length > 0 ? payload : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchBasketballGameStatsWithQ4(
+  gameId: number
+): Promise<{
+  fullStats: Record<string, unknown> | null;
+  q4Stats: Record<string, unknown> | null;
+}> {
+  const fullStats = await fetchBasketballGameStats(gameId);
+  if (!fullStats) {
+    return { fullStats: null, q4Stats: null };
+  }
+  const q4FilterId = findQ4StatsFilterId(fullStats);
+  if (q4FilterId === null) {
+    return { fullStats, q4Stats: null };
+  }
+  const q4Stats = await fetchBasketballGameStats(gameId, q4FilterId);
+  return { fullStats, q4Stats };
+}
+
+export function mergeStatsIntoRawPayload(
+  raw: Record<string, unknown>,
+  statsPayload: Record<string, unknown> | null,
+  q4StatsPayload?: Record<string, unknown> | null
+): Record<string, unknown> {
+  const fullStatistics = Array.isArray(statsPayload?.statistics)
+    ? statsPayload.statistics
+    : [];
+  const q4Statistics = Array.isArray(q4StatsPayload?.statistics)
+    ? q4StatsPayload.statistics
+    : [];
+  const statisticsFilters = Array.isArray(statsPayload?.statisticsFilters)
+    ? statsPayload.statisticsFilters
+    : undefined;
+
+  if (fullStatistics.length === 0 && q4Statistics.length === 0) {
+    return raw;
+  }
+
+  const rawGame =
+    raw.game && typeof raw.game === 'object' && !Array.isArray(raw.game)
+      ? (raw.game as Record<string, unknown>)
+      : null;
+
+  return {
+    ...raw,
+    ...(fullStatistics.length > 0 ? { statistics: fullStatistics } : {}),
+    ...(statisticsFilters ? { statisticsFilters } : {}),
+    ...(q4Statistics.length > 0 ? { q4Statistics } : {}),
+    ...(rawGame
+      ? {
+          game: {
+            ...rawGame,
+            ...(fullStatistics.length > 0 ? { statistics: fullStatistics } : {}),
+            ...(statisticsFilters ? { statisticsFilters } : {}),
+            ...(q4Statistics.length > 0 ? { q4Statistics } : {}),
           },
         }
       : {}),
