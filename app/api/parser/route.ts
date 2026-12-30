@@ -239,7 +239,7 @@ export async function POST(req: NextRequest) {
       format === 'snapshot_ptbr'
         ? await getAiClient().models.generateContent({
             model: GEMINI_MODEL,
-            contents: `Converta o seguinte payload bruto para o formato canônico Snapshot PT-BR exato (com metadados.data_hora em YYYY-MM-DD HH:MM, sem metadados.home/away, sem quarto/bookmaker/last_update, com tempo_restante_min, tempo_decorrido_q4_min, ritmo_q4_pts_min e linha_total_pregame/spread_pregame/season_context explícitos na raiz):\n\n${jsonString}`,
+            contents: `Converta o seguinte payload bruto para o formato limpo e auditável Snapshot JSON (com metadados.data_hora em YYYY-MM-DD HH:MM, metadados.game_id/home/away/ginasio/pace_base_min, quantitative_context e season_context { tipo, team_a, team_b } na raiz sem duplicatas equipe_a/equipe_b, vig_principal/ML em mercado_odds e chaves canônicas como second_chance_points/points_in_paint/fastbreak_points/points_off_turnovers; sem bookmaker/last_update e sem métricas inventadas):\n\n${jsonString}`,
             config: {
               systemInstruction: SNAPSHOT_SYSTEM_INSTRUCTION,
               responseMimeType: 'application/json',

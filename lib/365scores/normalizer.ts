@@ -855,6 +855,9 @@ export function extractMarketOdds(
     odd_under: null,
     bookmaker: null,
     last_update: null,
+    source: 'indisponivel',
+    home_ml_odds: null,
+    away_ml_odds: null,
     alt_lines: [],
   };
 
@@ -883,6 +886,11 @@ export function extractMarketOdds(
     }
   };
 
+  const hasBetsLines =
+    asArr(rawGame.betsLines).length > 0 ||
+    asArr(rootPayload?.betsLines).length > 0 ||
+    asArr(rootPayload?.lines).length > 0;
+
   // liveOdds.lines e /web/bets/lines/ (betsLines) trazem totais ao vivo e pré-jogo
   // (ex.: { lineTypeId: 34, internalOptionValue: "156.5" }).
   pushIfPresent(rawGame.betsLines);
@@ -897,6 +905,19 @@ export function extractMarketOdds(
     pushIfPresent(rootPayload.odds);
     pushIfPresent(rootPayload.mainOdds);
   }
+
+  let homeMlOdds: number | null = null;
+  let awayMlOdds: number | null = null;
+  const homeCompObj = asObj(rawGame.homeCompetitor);
+  const awayCompObj = asObj(rawGame.awayCompetitor);
+  const homeNameNorm = normalizeLabel(String(homeCompObj?.name ?? ''));
+  const awayNameNorm = normalizeLabel(String(awayCompObj?.name ?? ''));
+  const homeShortNorm = normalizeLabel(
+    String(homeCompObj?.symbolicName ?? homeCompObj?.shortName ?? '')
+  );
+  const awayShortNorm = normalizeLabel(
+    String(awayCompObj?.symbolicName ?? awayCompObj?.shortName ?? '')
+  );
 
   const collectedLines = new Map<
     number,
@@ -954,6 +975,72 @@ export function extractMarketOdds(
         optionNames.includes('menos que') ||
         optionNames.includes('acima') ||
         optionNames.includes('abaixo');
+
+      const marketNorm = normalizeLabel(marketName);
+      const isQuarterOrPropMarket =
+        marketNorm.includes('quarto') ||
+        marketNorm.includes('quarter') ||
+        marketNorm.includes('1q') ||
+        marketNorm.includes('2q') ||
+        marketNorm.includes('3q') ||
+        marketNorm.includes('4q') ||
+        marketNorm.includes('jogador') ||
+        marketNorm.includes('player') ||
+        marketNorm.includes('half') ||
+        marketNorm.includes('tempo');
+
+      // Captura Moneyline (Vencedor da partida) quando disponível no feed/betsLines
+      const isMoneylineMarket =
+        !isQuarterOrPropMarket &&
+        options.length === 2 &&
+        (lineTypeId === 1 ||
+          marketNorm.includes('moneyline') ||
+          marketNorm.includes('vencedor') ||
+          marketNorm.includes('winner') ||
+          marketNorm.includes('resultado final') ||
+          marketNorm === 'ml' ||
+          marketNorm === '1 2' ||
+          marketNorm === '12');
+
+      if (isMoneylineMarket && homeMlOdds === null && awayMlOdds === null) {
+        let hMl: number | null = null;
+        let aMl: number | null = null;
+        for (const optRaw of options) {
+          const opt = asObj(optRaw);
+          if (!opt) continue;
+          const optNum = toInt(opt.num);
+          const optNameNorm = normalizeLabel(
+            String(opt.name ?? opt.shortName ?? '')
+          );
+          const rateObj = asObj(opt.rate);
+          const rate =
+            toNum(rateObj?.decimal) ??
+            toNum(opt.rate ?? opt.decimalRate ?? opt.odds);
+          if (rate === null || rate <= 1) continue;
+
+          const isHomeOpt =
+            optNum === 1 ||
+            optNameNorm === '1' ||
+            optNameNorm === 'home' ||
+            optNameNorm === 'casa' ||
+            (homeNameNorm.length >= 3 && optNameNorm.includes(homeNameNorm)) ||
+            (homeShortNorm.length >= 2 && optNameNorm === homeShortNorm);
+          const isAwayOpt =
+            optNum === 2 ||
+            optNameNorm === '2' ||
+            optNameNorm === 'away' ||
+            optNameNorm === 'visitante' ||
+            (awayNameNorm.length >= 3 && optNameNorm.includes(awayNameNorm)) ||
+            (awayShortNorm.length >= 2 && optNameNorm === awayShortNorm);
+
+          if (isHomeOpt) hMl = rate;
+          else if (isAwayOpt) aMl = rate;
+        }
+        if (hMl !== null || aMl !== null) {
+          homeMlOdds = hMl;
+          awayMlOdds = aMl;
+        }
+      }
 
       // Só aceita mercados claramente de total da partida inteira. Isso evita
       // confundir "Total de assistências/rebotes/3pts" e linhas por quarto
@@ -1099,6 +1186,12 @@ export function extractMarketOdds(
         over_odds: v.over_odds,
         under_odds: v.under_odds,
       }));
+  }
+
+  result.home_ml_odds = homeMlOdds;
+  result.away_ml_odds = awayMlOdds;
+  if (result.total_line !== null || homeMlOdds !== null || awayMlOdds !== null) {
+    result.source = hasBetsLines ? '365scores_bets_lines' : '365scores_feed';
   }
 
   return result;
@@ -1259,12 +1352,17 @@ export function normalizeGamePayload(
       : 'unverifiable';
 
   const marketOdds = extractMarketOdds(rawGame, payload);
+  const venueObj = asObj(rawGame.venue ?? rawGame.stadium);
+  const venueRaw = venueObj?.name ?? rawGame.venueName ?? rawGame.stadiumName;
+  const venue =
+    typeof venueRaw === 'string' && venueRaw.trim() ? venueRaw.trim() : null;
 
   return {
     game_id: gameId,
     competition_id: competitionId,
     competition_name: competitionName,
     country,
+    venue,
     start_time: rawGame.startTime ? String(rawGame.startTime) : null,
     status,
     status_label,

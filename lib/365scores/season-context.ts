@@ -7,14 +7,27 @@ export type SeasonContextSource =
   | 'base_historica_liga'
   | 'fonte_externa';
 
+export type SeasonContextType = 'SEASON_STATS' | 'LEAGUE_BASELINE';
+
 export interface TeamSeasonContext {
+  nome: string;
+  gp: number | null;
+  w: number | null;
+  l: number | null;
+  w_pct: number | null;
   ppg: number;
+  pontos_permitidos: number;
   points_allowed_per_game: number;
-  jogos_disputados: number | null;
+  saldo_pts_pg: number;
+  season: string | null;
   fonte: SeasonContextSource;
 }
 
-export type SnapshotSeasonContext = Record<string, TeamSeasonContext>;
+export interface SnapshotSeasonContext {
+  tipo: SeasonContextType;
+  team_a: TeamSeasonContext;
+  team_b: TeamSeasonContext;
+}
 
 interface LeagueBaseline {
   patterns: string[];
@@ -82,6 +95,10 @@ function round1(n: number): number {
   return Math.round(n * 10) / 10;
 }
 
+function round3(n: number): number {
+  return Math.round(n * 1000) / 1000;
+}
+
 function toFiniteNum(val: unknown): number | null {
   if (typeof val === 'number') return Number.isFinite(val) ? val : null;
   if (typeof val === 'string') {
@@ -136,8 +153,12 @@ interface ParsedStandingsRow {
   teamId: number | null;
   teamNameNorm: string;
   gamesPlayed: number;
+  wins: number | null;
+  losses: number | null;
+  winPct: number | null;
   pointsFor: number;
   pointsAgainst: number;
+  season: string | null;
 }
 
 function extractStandingsRows(
@@ -150,6 +171,10 @@ function extractStandingsRows(
   for (const t of tables) {
     const tableObj = asObj(t);
     if (!tableObj) continue;
+    const seasonRaw = tableObj.seasonName ?? tableObj.season ?? standingsPayload.seasonName;
+    const season =
+      typeof seasonRaw === 'string' && seasonRaw.trim() ? seasonRaw.trim() : null;
+
     for (const r of asArr(tableObj.rows)) {
       const rowObj = asObj(r);
       if (!rowObj) continue;
@@ -160,12 +185,33 @@ function extractStandingsRows(
       if (gp === null || gp <= 0 || ptsFor === null || ptsAgainst === null) {
         continue;
       }
+
+      const winsRaw = toFiniteNum(
+        rowObj.gamesWon ?? rowObj.gameWon ?? rowObj.won ?? rowObj.wins
+      );
+      const lossesRaw = toFiniteNum(
+        rowObj.gamesLost ?? rowObj.gameLost ?? rowObj.lost ?? rowObj.losses
+      );
+      const wins = winsRaw !== null ? Math.round(winsRaw) : null;
+      const losses = lossesRaw !== null ? Math.round(lossesRaw) : null;
+      const rawPct = toFiniteNum(rowObj.pct ?? rowObj.winPercentage ?? rowObj.winPct);
+      const winPct =
+        rawPct !== null
+          ? round3(rawPct > 1 ? rawPct / 100 : rawPct)
+          : wins !== null && gp > 0
+            ? round3(wins / gp)
+            : null;
+
       rows.push({
         teamId: toFiniteNum(comp?.id),
         teamNameNorm: normalizeText(String(comp?.name ?? '')),
         gamesPlayed: gp,
+        wins,
+        losses,
+        winPct,
         pointsFor: ptsFor,
         pointsAgainst: ptsAgainst,
+        season,
       });
     }
   }
@@ -198,28 +244,70 @@ function findTeamStanding(
 
 function computeStandingsLeagueAvg(
   rows: ParsedStandingsRow[]
-): { ppg: number; points_allowed_per_game: number } | null {
+): { ppg: number; points_allowed_per_game: number; season: string | null } | null {
   if (rows.length === 0) return null;
   let totalGp = 0;
   let totalFor = 0;
   let totalAgainst = 0;
+  let season: string | null = null;
 
   for (const r of rows) {
     totalGp += r.gamesPlayed;
     totalFor += r.pointsFor;
     totalAgainst += r.pointsAgainst;
+    if (!season && r.season) season = r.season;
   }
 
   if (totalGp <= 0) return null;
   return {
     ppg: round1(totalFor / totalGp),
     points_allowed_per_game: round1(totalAgainst / totalGp),
+    season,
   };
 }
 
+function buildTeamContext(
+  nome: string,
+  ppg: number,
+  pa: number,
+  fonte: SeasonContextSource,
+  extras?: {
+    gp?: number | null;
+    w?: number | null;
+    l?: number | null;
+    w_pct?: number | null;
+    season?: string | null;
+  }
+): TeamSeasonContext {
+  const cleanPpg = round1(ppg);
+  const cleanPa = round1(pa);
+  return {
+    nome,
+    gp: extras?.gp ?? null,
+    w: extras?.w ?? null,
+    l: extras?.l ?? null,
+    w_pct: extras?.w_pct ?? null,
+    ppg: cleanPpg,
+    pontos_permitidos: cleanPa,
+    points_allowed_per_game: cleanPa,
+    saldo_pts_pg: round1(cleanPpg - cleanPa),
+    season: extras?.season ?? null,
+    fonte,
+  };
+}
+
+function deriveContextType(
+  teamA: TeamSeasonContext,
+  teamB: TeamSeasonContext
+): SeasonContextType {
+  const realA = teamA.fonte === 'standings_365scores' || teamA.fonte === 'fonte_externa';
+  const realB = teamB.fonte === 'standings_365scores' || teamB.fonte === 'fonte_externa';
+  return realA && realB ? 'SEASON_STATS' : 'LEAGUE_BASELINE';
+}
+
 /**
- * Constrói season_context com 3 níveis de resolução:
- * 1. Médias reais da equipe em /web/standings/ (for/gp e against/gp).
+ * Constrói season_context no formato limpo { tipo, team_a, team_b } com 3 níveis:
+ * 1. Médias reais e campanha (w/l/w_pct) da equipe em /web/standings/.
  * 2. Média real da competição calculada sobre a tabela do /web/standings/.
  * 3. Base histórica da liga (Eurocup, EuroLeague, NBA, NBB, NCAA, etc.).
  */
@@ -237,52 +325,60 @@ export function resolveSeasonContext(
   const resolveTeam = (teamId: number, teamName: string): TeamSeasonContext | null => {
     const row = findTeamStanding(rows, teamId, teamName);
     if (row && row.gamesPlayed > 0 && row.pointsFor > 0 && row.pointsAgainst > 0) {
-      return {
-        ppg: round1(row.pointsFor / row.gamesPlayed),
-        points_allowed_per_game: round1(row.pointsAgainst / row.gamesPlayed),
-        jogos_disputados: Math.round(row.gamesPlayed),
-        fonte: 'standings_365scores',
-      };
+      return buildTeamContext(
+        teamName,
+        row.pointsFor / row.gamesPlayed,
+        row.pointsAgainst / row.gamesPlayed,
+        'standings_365scores',
+        {
+          gp: Math.round(row.gamesPlayed),
+          w: row.wins,
+          l: row.losses,
+          w_pct: row.winPct,
+          season: row.season,
+        }
+      );
     }
 
     if (standingsAvg && standingsAvg.ppg > 0 && standingsAvg.points_allowed_per_game > 0) {
-      return {
-        ppg: standingsAvg.ppg,
-        points_allowed_per_game: standingsAvg.points_allowed_per_game,
-        jogos_disputados: null,
-        fonte: 'standings_media_liga',
-      };
+      return buildTeamContext(
+        teamName,
+        standingsAvg.ppg,
+        standingsAvg.points_allowed_per_game,
+        'standings_media_liga',
+        { season: standingsAvg.season }
+      );
     }
 
     if (historical) {
-      return {
-        ppg: historical.ppg,
-        points_allowed_per_game: historical.points_allowed_per_game,
-        jogos_disputados: null,
-        fonte: 'base_historica_liga',
-      };
+      return buildTeamContext(
+        teamName,
+        historical.ppg,
+        historical.points_allowed_per_game,
+        'base_historica_liga'
+      );
     }
 
     return null;
   };
 
-  const homeStats = resolveTeam(normalized.home_team.id, normalized.home_team.name);
-  const awayStats = resolveTeam(normalized.away_team.id, normalized.away_team.name);
+  const team_a = resolveTeam(normalized.home_team.id, normalized.home_team.name);
+  const team_b = resolveTeam(normalized.away_team.id, normalized.away_team.name);
 
-  if (!homeStats || !awayStats) {
+  if (!team_a || !team_b) {
     return null;
   }
 
   return {
-    [normalized.home_team.name]: homeStats,
-    [normalized.away_team.name]: awayStats,
+    tipo: deriveContextType(team_a, team_b),
+    team_a,
+    team_b,
   };
 }
 
 /**
- * Enriquecimento determinístico para payloads externos/Parser IA:
- * se season_context estiver ausente ou com ppg/points_allowed_per_game nulos,
- * preenche a partir da base histórica da liga antes de cair em LEAGUE_FALLBACK.
+ * Sanitiza/enriquece season_context aceitando tanto o formato limpo { tipo, team_a, team_b }
+ * quanto formatos legados (equipe_a/equipe_b ou chaves pelo nome do time).
  */
 export function sanitizeOrEnrichSeasonContext(
   rawSeasonContext: unknown,
@@ -294,11 +390,44 @@ export function sanitizeOrEnrichSeasonContext(
   const historical = lookupHistoricalLeagueBaseline(competitionName, country);
   const obj = asObj(rawSeasonContext);
 
-  const readTeamEntry = (teamKey: string, altKey: string): TeamSeasonContext | null => {
-    const rawEntry = asObj(obj?.[teamKey] ?? obj?.[altKey]);
+  const readTeamEntry = (
+    primaryKeys: string[],
+    fallbackName: string
+  ): TeamSeasonContext | null => {
+    let rawEntry: RawObj | null = null;
+    for (const key of primaryKeys) {
+      const candidate = asObj(obj?.[key]);
+      if (candidate) {
+        rawEntry = candidate;
+        break;
+      }
+    }
+
     const ppg = toFiniteNum(rawEntry?.ppg);
-    const pa = toFiniteNum(rawEntry?.points_allowed_per_game);
-    const gp = toFiniteNum(rawEntry?.jogos_disputados ?? rawEntry?.games_played);
+    const pa = toFiniteNum(
+      rawEntry?.points_allowed_per_game ?? rawEntry?.pontos_permitidos
+    );
+    const gpRaw = toFiniteNum(
+      rawEntry?.gp ?? rawEntry?.jogos_disputados ?? rawEntry?.games_played
+    );
+    const gp = gpRaw !== null ? Math.round(gpRaw) : null;
+    const wRaw = toFiniteNum(rawEntry?.w ?? rawEntry?.wins);
+    const lRaw = toFiniteNum(rawEntry?.l ?? rawEntry?.losses);
+    const w = wRaw !== null ? Math.round(wRaw) : null;
+    const l = lRaw !== null ? Math.round(lRaw) : null;
+    const rawWPct = toFiniteNum(rawEntry?.w_pct ?? rawEntry?.win_pct);
+    const w_pct =
+      rawWPct !== null
+        ? round3(rawWPct > 1 ? rawWPct / 100 : rawWPct)
+        : w !== null && gp !== null && gp > 0
+          ? round3(w / gp)
+          : null;
+    const seasonRaw = rawEntry?.season;
+    const season =
+      typeof seasonRaw === 'string' && seasonRaw.trim() ? seasonRaw.trim() : null;
+    const nomeRaw = rawEntry?.nome ?? rawEntry?.team_name;
+    const nome =
+      typeof nomeRaw === 'string' && nomeRaw.trim() ? nomeRaw.trim() : fallbackName;
 
     if (ppg !== null && ppg > 0 && pa !== null && pa > 0) {
       const rawFonte = String(rawEntry?.fonte ?? rawEntry?.source ?? '');
@@ -308,36 +437,32 @@ export function sanitizeOrEnrichSeasonContext(
         rawFonte === 'base_historica_liga'
           ? rawFonte
           : 'fonte_externa';
-      return {
-        ppg: round1(ppg),
-        points_allowed_per_game: round1(pa),
-        jogos_disputados: gp !== null ? Math.round(gp) : null,
-        fonte,
-      };
+      return buildTeamContext(nome, ppg, pa, fonte, { gp, w, l, w_pct, season });
     }
 
     if (historical) {
-      return {
-        ppg: ppg !== null && ppg > 0 ? round1(ppg) : historical.ppg,
-        points_allowed_per_game:
-          pa !== null && pa > 0 ? round1(pa) : historical.points_allowed_per_game,
-        jogos_disputados: gp !== null ? Math.round(gp) : null,
-        fonte: 'base_historica_liga',
-      };
+      return buildTeamContext(
+        fallbackName,
+        ppg !== null && ppg > 0 ? ppg : historical.ppg,
+        pa !== null && pa > 0 ? pa : historical.points_allowed_per_game,
+        'base_historica_liga',
+        { gp, w, l, w_pct, season }
+      );
     }
 
     return null;
   };
 
-  const homeEntry = readTeamEntry(homeName, 'home');
-  const awayEntry = readTeamEntry(awayName, 'away');
+  const team_a = readTeamEntry(['team_a', 'equipe_a', homeName, 'home'], homeName);
+  const team_b = readTeamEntry(['team_b', 'equipe_b', awayName, 'away'], awayName);
 
-  if (!homeEntry || !awayEntry) {
+  if (!team_a || !team_b) {
     return null;
   }
 
   return {
-    [homeName]: homeEntry,
-    [awayName]: awayEntry,
+    tipo: deriveContextType(team_a, team_b),
+    team_a,
+    team_b,
   };
 }

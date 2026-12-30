@@ -70,6 +70,9 @@ export interface MarketOdds {
   odd_under: number | null;
   bookmaker: string | null;
   last_update: string | null;
+  source?: 'the_odds_api' | '365scores_bets_lines' | '365scores_feed' | 'indisponivel';
+  home_ml_odds?: number | null;
+  away_ml_odds?: number | null;
   alt_lines: AltTotalLine[];
 }
 
@@ -78,6 +81,7 @@ export interface NormalizedBasketballGame {
   competition_id: number | null;
   competition_name: string;
   country: string;
+  venue?: string | null;
   start_time: string | null;
   status: 'scheduled' | 'live' | 'finished' | 'postponed' | 'unknown';
   status_label: string;

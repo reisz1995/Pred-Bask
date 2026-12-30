@@ -183,7 +183,9 @@ export default function BoxscoreInspector({
           : s1Meta?.source === 'pbp_q1_q3'
             ? 'S1 Auto: Play-by-Play'
             : 'S1 Auto: Fim Q3'
-      : 'S1 aguardando fim do Q3';
+      : s1Meta?.isEndOfQ3Reached && s1Meta?.source === 'unavailable'
+        ? 'S1 indisponível (sem stats Q1–Q3)'
+        : 'S1 aguardando fim do Q3';
   const s1OddsMirrored =
     !hasLiveS1Lock && hasAnyS1 && Boolean(s1Meta?.oddsMirroredFromQ4);
 
@@ -305,9 +307,12 @@ export default function BoxscoreInspector({
                       : null,
                   preGameTotal:
                     parseOptionalAnchor(pregameAnchors.linha_total_pregame) ??
+                    snapshot?.linha_total_pregame ??
                     null,
                   preGameSpread:
-                    parseOptionalAnchor(pregameAnchors.spread_pregame) ?? null,
+                    parseOptionalAnchor(pregameAnchors.spread_pregame) ??
+                    snapshot?.spread_pregame ??
+                    null,
                   snapshots: {
                     q4Start: gameRec.snapshot_1_inicio_q4
                       ? {
@@ -692,17 +697,25 @@ export default function BoxscoreInspector({
               {composedSnapshotDoc.season_context ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
                   <span className="font-medium text-[#15803D]">
-                    season_context ativo (shot_quality OK)
+                    season_context ativo ({composedSnapshotDoc.season_context.tipo})
                   </span>
                   <span className="font-mono tabular-nums text-[11px] text-slate-500">
                     {game.home_team.short_name}{' '}
-                    {composedSnapshotDoc.season_context[game.home_team.name]?.ppg ?? '—'}/
-                    {composedSnapshotDoc.season_context[game.home_team.name]
-                      ?.points_allowed_per_game ?? '—'}{' '}
+                    {composedSnapshotDoc.season_context.team_a.ppg ?? '—'}/
+                    {composedSnapshotDoc.season_context.team_a
+                      .points_allowed_per_game ?? '—'}
+                    {composedSnapshotDoc.season_context.team_a.w != null &&
+                    composedSnapshotDoc.season_context.team_a.l != null
+                      ? ` (${composedSnapshotDoc.season_context.team_a.w}-${composedSnapshotDoc.season_context.team_a.l})`
+                      : ''}{' '}
                     · {game.away_team.short_name}{' '}
-                    {composedSnapshotDoc.season_context[game.away_team.name]?.ppg ?? '—'}/
-                    {composedSnapshotDoc.season_context[game.away_team.name]
-                      ?.points_allowed_per_game ?? '—'}
+                    {composedSnapshotDoc.season_context.team_b.ppg ?? '—'}/
+                    {composedSnapshotDoc.season_context.team_b
+                      .points_allowed_per_game ?? '—'}
+                    {composedSnapshotDoc.season_context.team_b.w != null &&
+                    composedSnapshotDoc.season_context.team_b.l != null
+                      ? ` (${composedSnapshotDoc.season_context.team_b.w}-${composedSnapshotDoc.season_context.team_b.l})`
+                      : ''}
                   </span>
                 </div>
               ) : (
@@ -746,10 +759,42 @@ export default function BoxscoreInspector({
                               ? ` · Atualizado às ${formattedUpdate}`
                               : ''
                           }`
-                        : snapshot?.snapshot_2_meio_q4.mercado_odds.handicap_favorito
-                          ? `Spread: ${snapshot.snapshot_2_meio_q4.mercado_odds.handicap_favorito}`
-                          : 'Linhas numéricas tipadas em float extraídas do mercado Totals'}
+                        : 'Linhas numéricas tipadas em float extraídas do mercado Totals'}
                     </p>
+                    {(snapshot?.quantitative_context?.market
+                      .handicap_favorito_pregame ||
+                      snapshot?.snapshot_2_meio_q4.mercado_odds
+                        .handicap_favorito) && (
+                      <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 font-mono tabular-nums">
+                        {snapshot?.quantitative_context?.market
+                          .handicap_favorito_pregame && (
+                          <span>
+                            <span className="font-sans text-slate-500">
+                              Pré-jogo:{' '}
+                            </span>
+                            {
+                              snapshot.quantitative_context.market
+                                .handicap_favorito_pregame
+                            }
+                            {snapshot.linha_total_pregame !== null
+                              ? ` · O/U ${snapshot.linha_total_pregame}`
+                              : ''}
+                          </span>
+                        )}
+                        {snapshot?.snapshot_2_meio_q4.mercado_odds
+                          .handicap_favorito && (
+                          <span>
+                            <span className="font-sans text-slate-500">
+                              Live:{' '}
+                            </span>
+                            {
+                              snapshot.snapshot_2_meio_q4.mercado_odds
+                                .handicap_favorito
+                            }
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <span className="font-mono tabular-nums text-sm font-semibold text-slate-900">
                     {mainLine !== null
@@ -831,6 +876,11 @@ export default function BoxscoreInspector({
                       >
                         Limpar âncoras
                       </button>
+                    ) : snapshot?.linha_total_pregame !== null ||
+                      snapshot?.spread_pregame !== null ? (
+                      <span className="text-[11px] font-medium text-[#15803D]">
+                        Pré-jogo coletado automaticamente
+                      </span>
                     ) : (
                       <span className="text-[11px] text-slate-400">
                         Tipadas como null na raiz quando vazias
@@ -856,7 +906,12 @@ export default function BoxscoreInspector({
                             linha_total_pregame: e.target.value,
                           })
                         }
-                        placeholder="Ex: 224.5"
+                        placeholder={
+                          snapshot?.linha_total_pregame !== null &&
+                          snapshot?.linha_total_pregame !== undefined
+                            ? `Auto: ${snapshot.linha_total_pregame}`
+                            : 'Ex: 224.5'
+                        }
                         className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
                       />
                     </div>
@@ -866,6 +921,10 @@ export default function BoxscoreInspector({
                         className="block text-xs text-slate-600 mb-1"
                       >
                         Spread Pré-Jogo
+                        {snapshot?.quantitative_context?.market
+                          .handicap_favorito_pregame
+                          ? ` (${snapshot.quantitative_context.market.handicap_favorito_pregame})`
+                          : ''}
                       </label>
                       <input
                         id={`pregame-spread-${game.game_id}`}
@@ -878,7 +937,12 @@ export default function BoxscoreInspector({
                             spread_pregame: e.target.value,
                           })
                         }
-                        placeholder="Ex: -6.5"
+                        placeholder={
+                          snapshot?.spread_pregame !== null &&
+                          snapshot?.spread_pregame !== undefined
+                            ? `Auto: ${snapshot.spread_pregame}`
+                            : 'Ex: -6.5'
+                        }
                         className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
                       />
                     </div>

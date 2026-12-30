@@ -1017,8 +1017,14 @@ export default function CourtPipeWorkspace({
     const collected = collectedMap[g.game_id];
     const anchors = effectivePregameAnchorsMap[g.game_id];
     const rec = effectiveRecordedSnapshotsMap[g.game_id];
-    const preTotal = parseOptionalAnchor(anchors?.linha_total_pregame ?? '');
-    const preSpread = parseOptionalAnchor(anchors?.spread_pregame ?? '');
+    const preTotal =
+      parseOptionalAnchor(anchors?.linha_total_pregame ?? '') ??
+      snapshotMap[g.game_id]?.linha_total_pregame ??
+      null;
+    const preSpread =
+      parseOptionalAnchor(anchors?.spread_pregame ?? '') ??
+      snapshotMap[g.game_id]?.spread_pregame ??
+      null;
 
     return {
       gameId: String(g.game_id),
@@ -1032,8 +1038,8 @@ export default function CourtPipeWorkspace({
         g.home_score !== null && g.away_score !== null
           ? { home: g.home_score, away: g.away_score }
           : null,
-      preGameTotal: preTotal ?? null,
-      preGameSpread: preSpread ?? null,
+      preGameTotal: preTotal,
+      preGameSpread: preSpread,
       snapshots: {
         q4Start: rec?.snapshot_1_inicio_q4
           ? {

@@ -274,6 +274,7 @@ export async function POST(req: NextRequest) {
                   odd_under: matchedTotals.odd_under,
                   bookmaker: matchedTotals.bookmaker,
                   last_update: matchedTotals.last_update,
+                  source: 'the_odds_api',
                 };
               }
 

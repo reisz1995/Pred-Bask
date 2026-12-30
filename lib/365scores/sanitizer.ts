@@ -3,6 +3,12 @@ import {
   type SnapshotSeasonContext,
 } from './season-context';
 import type {
+  AltLinesStatus,
+  BoxscoreSourceLabel,
+  MarketSourceType,
+  MlAvailabilityStatus,
+  Q4DeltaDivergence,
+  QuantitativeContext,
   SnapshotAltLinha,
   SnapshotDocument,
   SnapshotMetadados,
@@ -77,6 +83,52 @@ function toInt(val: unknown): number | null {
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+function round4(n: number): number {
+  return Math.round(n * 10000) / 10000;
+}
+
+function computeVig(oddA: number | null, oddB: number | null): number | null {
+  if (oddA === null || oddB === null || oddA <= 1 || oddB <= 1) return null;
+  return round4(1 / oddA + 1 / oddB - 1);
+}
+
+function deriveFavoriteTeam(
+  homeName: string,
+  awayName: string,
+  homeSpread: number | null
+): string | null {
+  if (homeSpread === null || !Number.isFinite(homeSpread) || homeSpread === 0) {
+    return null;
+  }
+  return homeSpread < 0 ? homeName : awayName;
+}
+
+function sanitizeDivergences(raw: unknown): Q4DeltaDivergence[] | undefined {
+  const arr = asArr(raw);
+  if (arr.length === 0) return undefined;
+  const out: Q4DeltaDivergence[] = [];
+  for (const item of arr) {
+    const obj = asObj(item);
+    if (!obj) continue;
+    const stat = typeof obj.stat === 'string' ? obj.stat : null;
+    const team = typeof obj.team === 'string' ? obj.team : null;
+    const s2_minus_s1 = toNum(obj.s2_minus_s1);
+    const q4_stat = toNum(obj.q4_stat);
+    const diff = toNum(obj.diff);
+    if (stat && team && s2_minus_s1 !== null && q4_stat !== null && diff !== null) {
+      out.push({
+        stat,
+        team,
+        s2_minus_s1,
+        q4_stat,
+        diff,
+        impacts_delta_poss: Boolean(obj.impacts_delta_poss),
+      });
+    }
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 /**
@@ -271,9 +323,16 @@ function sanitizeSnapshotPayload(
   trackExtra(
     rawSnap,
     new Set([
+      'timestamp',
+      'quarto',
       'tempo_restante_segundos',
       'tempo_restante_min',
       'tempo_decorrido_q4_min',
+      'delta_seconds',
+      'origem_captura',
+      'captura_tardia',
+      'origem_mercado',
+      'mercado_observado_em',
       'posse_de_bola',
       'placar',
       'pontos_por_quarto',
@@ -286,7 +345,19 @@ function sanitizeSnapshotPayload(
     prefix
   );
 
+  const timestamp =
+    typeof rawSnap.timestamp === 'string' && rawSnap.timestamp.trim()
+      ? rawSnap.timestamp.trim()
+      : null;
+
   const rawQuarter = toInt(rawSnap.quarto);
+  const quarto =
+    rawQuarter !== null && rawQuarter >= 1
+      ? rawQuarter
+      : prefix === 'snapshot_1_inicio_q4'
+        ? 4
+        : null;
+
   const rawRestante = toInt(rawSnap.tempo_restante_segundos);
   const tempoRestanteSeg = Math.max(
     0,
@@ -304,6 +375,47 @@ function sanitizeSnapshotPayload(
     isPreQ4 || isS1ZeroElapsed
       ? 0
       : round2(Math.max(0, quarterDuration - tempoRestanteMin));
+
+  const deltaSecondsRaw = toInt(rawSnap.delta_seconds);
+  const delta_seconds =
+    deltaSecondsRaw !== null && deltaSecondsRaw >= 0 ? deltaSecondsRaw : undefined;
+
+  const validOrigemCaptura = new Set([
+    'live_lock',
+    'official_q1_q3',
+    'total_minus_q4',
+    'pbp_q1_q3',
+  ]);
+  const origem_captura =
+    typeof rawSnap.origem_captura === 'string' &&
+    validOrigemCaptura.has(rawSnap.origem_captura)
+      ? (rawSnap.origem_captura as SnapshotPayload['origem_captura'])
+      : undefined;
+
+  const captura_tardia =
+    typeof rawSnap.captura_tardia === 'boolean'
+      ? rawSnap.captura_tardia
+      : undefined;
+
+  const validMarketSources = new Set([
+    'the_odds_api',
+    '365scores_bets_lines',
+    '365scores_feed',
+    'indisponivel',
+  ]);
+  const origem_mercado =
+    typeof rawSnap.origem_mercado === 'string' &&
+    validMarketSources.has(rawSnap.origem_mercado)
+      ? (rawSnap.origem_mercado as MarketSourceType)
+      : undefined;
+
+  const mercado_observado_em =
+    rawSnap.mercado_observado_em !== undefined
+      ? typeof rawSnap.mercado_observado_em === 'string' &&
+        rawSnap.mercado_observado_em.trim()
+        ? rawSnap.mercado_observado_em.trim()
+        : null
+      : undefined;
 
   const posseRaw = rawSnap.posse_de_bola;
   const posse_de_bola =
@@ -359,7 +471,7 @@ function sanitizeSnapshotPayload(
     ritmo_q4_pts_min: ritmoQ4PtsMin,
   };
 
-  // Mercado de Odds (apenas linha principal + array linhas_alternativas_total)
+  // Mercado de Odds (principal + vig + ML + linhas alternativas)
   const rawOdds = asObj(rawSnap.mercado_odds);
   trackExtra(
     rawOdds,
@@ -367,14 +479,24 @@ function sanitizeSnapshotPayload(
       'linha_total_principal',
       'odd_over_principal',
       'odd_under_principal',
+      'vig_principal',
       'spread_live',
       'handicap_favorito',
+      'odd_ml_favorito',
+      'odd_ml_azao',
+      'vig_ml',
+      'ml_availability_status',
       'linhas_alternativas_total',
+      'linhas_alternativas_total_status',
     ]),
     `${prefix}.mercado_odds`
   );
 
   const mainLine = toNum(rawOdds?.linha_total_principal);
+  const oddOver = toNum(rawOdds?.odd_over_principal);
+  const oddUnder = toNum(rawOdds?.odd_under_principal);
+  const vigPrincipal = toNum(rawOdds?.vig_principal) ?? computeVig(oddOver, oddUnder);
+
   const altSeen = new Set<number>();
   const linhas_alternativas_total: SnapshotAltLinha[] = [];
   for (const item of asArr(rawOdds?.linhas_alternativas_total)) {
@@ -402,13 +524,35 @@ function sanitizeSnapshotPayload(
       ? rawOdds.handicap_favorito.trim()
       : null;
 
+  const oddMlFav = toNum(rawOdds?.odd_ml_favorito);
+  const oddMlDog = toNum(rawOdds?.odd_ml_azao);
+  const vigMl = toNum(rawOdds?.vig_ml) ?? computeVig(oddMlFav, oddMlDog);
+  const rawMlStatus = String(rawOdds?.ml_availability_status ?? '');
+  const ml_availability_status: MlAvailabilityStatus =
+    rawMlStatus === 'OK' || rawMlStatus === 'PARTIAL' || rawMlStatus === 'UNAVAILABLE'
+      ? rawMlStatus
+      : oddMlFav !== null && oddMlDog !== null
+        ? 'OK'
+        : oddMlFav !== null || oddMlDog !== null
+          ? 'PARTIAL'
+          : 'UNAVAILABLE';
+
+  const linhas_alternativas_total_status: AltLinesStatus =
+    linhas_alternativas_total.length > 0 ? 'OK' : 'EMPTY_NO_TWO_SIDED_LINES';
+
   const mercado_odds: SnapshotPayload['mercado_odds'] = {
     linha_total_principal: mainLine,
-    odd_over_principal: toNum(rawOdds?.odd_over_principal),
-    odd_under_principal: toNum(rawOdds?.odd_under_principal),
+    odd_over_principal: oddOver,
+    odd_under_principal: oddUnder,
+    vig_principal: vigPrincipal,
     spread_live: toNum(rawOdds?.spread_live),
     handicap_favorito: handicapFav,
+    odd_ml_favorito: oddMlFav,
+    odd_ml_azao: oddMlDog,
+    vig_ml: vigMl,
+    ml_availability_status,
     linhas_alternativas_total,
+    linhas_alternativas_total_status,
   };
 
   // Estatísticas Boxscore (rebotes_ofensivos obrigatoriamente antes de rebotes_defensivos)
@@ -428,41 +572,112 @@ function sanitizeSnapshotPayload(
       'blocks',
       'personal_fouls',
       'bonus',
+      'team_fouls_q4',
+      'second_chance_points',
+      'points_in_paint',
+      'fastbreak_points',
+      'points_off_turnovers',
+      'maior_vantagem_pts',
+      'technical_fouls',
+      'flagrant_fouls',
+      // Legacy PT-BR aliases accepted cleanly during sanitization
       'pontos_segunda_chance',
       'pontos_no_garrafao',
       'pontos_contra_ataque',
       'pontos_pos_turnovers',
-      'maior_vantagem_pts',
       'faltas_tecnicas',
       'faltas_flagrantes',
+      'boxscore_source',
+      'pbp_source',
+      'bonus_source',
+      's2_s1_vs_q4_stat_auditavel',
+      'pbp_correction_detected',
+      'q4_delta_divergences',
+      'q4_rebound_physics_auditavel',
     ]),
     `${prefix}.estatisticas_boxscore`
   );
 
   const bonus = sanitizeBonusMap(rawBox?.bonus, home, away);
-  const optBoxExtras = {
-    ...(sanitizeOptionalTeamNumberMap(rawBox?.pontos_segunda_chance, home, away)
-      ? { pontos_segunda_chance: sanitizeOptionalTeamNumberMap(rawBox?.pontos_segunda_chance, home, away) }
-      : {}),
-    ...(sanitizeOptionalTeamNumberMap(rawBox?.pontos_no_garrafao, home, away)
-      ? { pontos_no_garrafao: sanitizeOptionalTeamNumberMap(rawBox?.pontos_no_garrafao, home, away) }
-      : {}),
-    ...(sanitizeOptionalTeamNumberMap(rawBox?.pontos_contra_ataque, home, away)
-      ? { pontos_contra_ataque: sanitizeOptionalTeamNumberMap(rawBox?.pontos_contra_ataque, home, away) }
-      : {}),
-    ...(sanitizeOptionalTeamNumberMap(rawBox?.pontos_pos_turnovers, home, away)
-      ? { pontos_pos_turnovers: sanitizeOptionalTeamNumberMap(rawBox?.pontos_pos_turnovers, home, away) }
-      : {}),
-    ...(sanitizeOptionalTeamNumberMap(rawBox?.maior_vantagem_pts, home, away)
-      ? { maior_vantagem_pts: sanitizeOptionalTeamNumberMap(rawBox?.maior_vantagem_pts, home, away) }
-      : {}),
-    ...(sanitizeOptionalTeamNumberMap(rawBox?.faltas_tecnicas, home, away)
-      ? { faltas_tecnicas: sanitizeOptionalTeamNumberMap(rawBox?.faltas_tecnicas, home, away) }
-      : {}),
-    ...(sanitizeOptionalTeamNumberMap(rawBox?.faltas_flagrantes, home, away)
-      ? { faltas_flagrantes: sanitizeOptionalTeamNumberMap(rawBox?.faltas_flagrantes, home, away) }
-      : {}),
-  };
+  const teamFoulsBox = sanitizeOptionalTeamNumberMap(rawBox?.team_fouls_q4, home, away);
+
+  const secondChance = sanitizeOptionalTeamNumberMap(
+    rawBox?.second_chance_points ?? rawBox?.pontos_segunda_chance,
+    home,
+    away
+  );
+  const pointsInPaint = sanitizeOptionalTeamNumberMap(
+    rawBox?.points_in_paint ?? rawBox?.pontos_no_garrafao,
+    home,
+    away
+  );
+  const fastbreakPoints = sanitizeOptionalTeamNumberMap(
+    rawBox?.fastbreak_points ?? rawBox?.pontos_contra_ataque,
+    home,
+    away
+  );
+  const pointsOffTurnovers = sanitizeOptionalTeamNumberMap(
+    rawBox?.points_off_turnovers ?? rawBox?.pontos_pos_turnovers,
+    home,
+    away
+  );
+  const biggestLeadPts = sanitizeOptionalTeamNumberMap(
+    rawBox?.maior_vantagem_pts,
+    home,
+    away
+  );
+  const technicalFouls = sanitizeOptionalTeamNumberMap(
+    rawBox?.technical_fouls ?? rawBox?.faltas_tecnicas,
+    home,
+    away
+  );
+  const flagrantFouls = sanitizeOptionalTeamNumberMap(
+    rawBox?.flagrant_fouls ?? rawBox?.faltas_flagrantes,
+    home,
+    away
+  );
+
+  const validBoxSources = new Set([
+    '365scores_team',
+    '365scores_players',
+    'official_q1_q3',
+    'total_minus_q4',
+    'pbp_q1_q3',
+    'unavailable',
+  ]);
+  const boxscore_source =
+    typeof rawBox?.boxscore_source === 'string' &&
+    validBoxSources.has(rawBox.boxscore_source)
+      ? (rawBox.boxscore_source as BoxscoreSourceLabel)
+      : undefined;
+
+  const pbp_source: '365scores_pbp' | 'unavailable' | undefined =
+    rawBox?.pbp_source === '365scores_pbp' || rawBox?.pbp_source === 'unavailable'
+      ? rawBox.pbp_source
+      : undefined;
+
+  const bonus_source: '365scores_feed' | 'calculated_pbp' | undefined =
+    rawBox?.bonus_source === '365scores_feed' ||
+    rawBox?.bonus_source === 'calculated_pbp'
+      ? rawBox.bonus_source
+      : undefined;
+
+  const s2_s1_vs_q4_stat_auditavel =
+    typeof rawBox?.s2_s1_vs_q4_stat_auditavel === 'boolean'
+      ? rawBox.s2_s1_vs_q4_stat_auditavel
+      : undefined;
+
+  const pbp_correction_detected =
+    typeof rawBox?.pbp_correction_detected === 'boolean'
+      ? rawBox.pbp_correction_detected
+      : undefined;
+
+  const q4_delta_divergences = sanitizeDivergences(rawBox?.q4_delta_divergences);
+
+  const q4_rebound_physics_auditavel =
+    typeof rawBox?.q4_rebound_physics_auditavel === 'boolean'
+      ? rawBox.q4_rebound_physics_auditavel
+      : undefined;
 
   const estatisticas_boxscore: SnapshotPayload['estatisticas_boxscore'] = {
     fg: sanitizeTeamStringMap(rawBox?.fg, home, away),
@@ -477,11 +692,77 @@ function sanitizeSnapshotPayload(
     blocks: sanitizeTeamNumberMap(rawBox?.blocks, home, away),
     personal_fouls: sanitizeTeamNumberMap(rawBox?.personal_fouls, home, away),
     ...(bonus ? { bonus } : {}),
-    ...optBoxExtras,
+    ...(teamFoulsBox ? { team_fouls_q4: teamFoulsBox } : {}),
+    ...(secondChance ? { second_chance_points: secondChance } : {}),
+    ...(pointsInPaint ? { points_in_paint: pointsInPaint } : {}),
+    ...(fastbreakPoints ? { fastbreak_points: fastbreakPoints } : {}),
+    ...(pointsOffTurnovers ? { points_off_turnovers: pointsOffTurnovers } : {}),
+    ...(biggestLeadPts ? { maior_vantagem_pts: biggestLeadPts } : {}),
+    ...(technicalFouls ? { technical_fouls: technicalFouls } : {}),
+    ...(flagrantFouls ? { flagrant_fouls: flagrantFouls } : {}),
+    ...(boxscore_source ? { boxscore_source } : {}),
+    ...(pbp_source ? { pbp_source } : {}),
+    ...(bonus_source ? { bonus_source } : {}),
+    ...(s2_s1_vs_q4_stat_auditavel !== undefined ? { s2_s1_vs_q4_stat_auditavel } : {}),
+    ...(pbp_correction_detected !== undefined ? { pbp_correction_detected } : {}),
+    ...(q4_delta_divergences ? { q4_delta_divergences } : {}),
+    ...(q4_rebound_physics_auditavel !== undefined ? { q4_rebound_physics_auditavel } : {}),
   };
 
   // Estatísticas Quarto 4 opcionais (whitelisted)
   const rawQ4Stats = asObj(rawSnap.estatisticas_quarto_4);
+  const q4SecondChance = rawQ4Stats
+    ? sanitizeOptionalTeamNumberMap(
+        rawQ4Stats.second_chance_points ?? rawQ4Stats.pontos_segunda_chance,
+        home,
+        away
+      )
+    : undefined;
+  const q4Paint = rawQ4Stats
+    ? sanitizeOptionalTeamNumberMap(
+        rawQ4Stats.points_in_paint ?? rawQ4Stats.pontos_no_garrafao,
+        home,
+        away
+      )
+    : undefined;
+  const q4FastBreak = rawQ4Stats
+    ? sanitizeOptionalTeamNumberMap(
+        rawQ4Stats.fastbreak_points ?? rawQ4Stats.pontos_contra_ataque,
+        home,
+        away
+      )
+    : undefined;
+  const q4OffTo = rawQ4Stats
+    ? sanitizeOptionalTeamNumberMap(
+        rawQ4Stats.points_off_turnovers ?? rawQ4Stats.pontos_pos_turnovers,
+        home,
+        away
+      )
+    : undefined;
+  const q4BiggestLead = rawQ4Stats
+    ? sanitizeOptionalTeamNumberMap(rawQ4Stats.maior_vantagem_pts, home, away)
+    : undefined;
+  const q4Tech = rawQ4Stats
+    ? sanitizeOptionalTeamNumberMap(
+        rawQ4Stats.technical_fouls ?? rawQ4Stats.faltas_tecnicas,
+        home,
+        away
+      )
+    : undefined;
+  const q4TechQ4 = rawQ4Stats
+    ? sanitizeOptionalTeamNumberMap(rawQ4Stats.technical_fouls_q4, home, away)
+    : undefined;
+  const q4Flag = rawQ4Stats
+    ? sanitizeOptionalTeamNumberMap(
+        rawQ4Stats.flagrant_fouls ?? rawQ4Stats.faltas_flagrantes,
+        home,
+        away
+      )
+    : undefined;
+  const q4FlagQ4 = rawQ4Stats
+    ? sanitizeOptionalTeamNumberMap(rawQ4Stats.flagrant_fouls_q4, home, away)
+    : undefined;
+
   const estatisticas_quarto_4: SnapshotPayload['estatisticas_quarto_4'] =
     rawQ4Stats
       ? {
@@ -509,6 +790,15 @@ function sanitizeSnapshotPayload(
             home,
             away
           ),
+          ...(asObj(rawQ4Stats.personal_fouls_q4)
+            ? {
+                personal_fouls_q4: sanitizeTeamIntMap(
+                  rawQ4Stats.personal_fouls_q4,
+                  home,
+                  away
+                ),
+              }
+            : {}),
           ...(asObj(rawQ4Stats.team_fouls_q4)
             ? {
                 team_fouls_q4: sanitizeTeamIntMap(
@@ -523,27 +813,15 @@ function sanitizeSnapshotPayload(
             home,
             away
           ),
-          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_segunda_chance, home, away)
-            ? { pontos_segunda_chance: sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_segunda_chance, home, away) }
-            : {}),
-          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_no_garrafao, home, away)
-            ? { pontos_no_garrafao: sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_no_garrafao, home, away) }
-            : {}),
-          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_contra_ataque, home, away)
-            ? { pontos_contra_ataque: sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_contra_ataque, home, away) }
-            : {}),
-          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_pos_turnovers, home, away)
-            ? { pontos_pos_turnovers: sanitizeOptionalTeamNumberMap(rawQ4Stats.pontos_pos_turnovers, home, away) }
-            : {}),
-          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.maior_vantagem_pts, home, away)
-            ? { maior_vantagem_pts: sanitizeOptionalTeamNumberMap(rawQ4Stats.maior_vantagem_pts, home, away) }
-            : {}),
-          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.faltas_tecnicas, home, away)
-            ? { faltas_tecnicas: sanitizeOptionalTeamNumberMap(rawQ4Stats.faltas_tecnicas, home, away) }
-            : {}),
-          ...(sanitizeOptionalTeamNumberMap(rawQ4Stats.faltas_flagrantes, home, away)
-            ? { faltas_flagrantes: sanitizeOptionalTeamNumberMap(rawQ4Stats.faltas_flagrantes, home, away) }
-            : {}),
+          ...(q4SecondChance ? { second_chance_points: q4SecondChance } : {}),
+          ...(q4Paint ? { points_in_paint: q4Paint } : {}),
+          ...(q4FastBreak ? { fastbreak_points: q4FastBreak } : {}),
+          ...(q4OffTo ? { points_off_turnovers: q4OffTo } : {}),
+          ...(q4BiggestLead ? { maior_vantagem_pts: q4BiggestLead } : {}),
+          ...(q4Tech ? { technical_fouls: q4Tech } : {}),
+          ...(q4TechQ4 ? { technical_fouls_q4: q4TechQ4 } : {}),
+          ...(q4Flag ? { flagrant_fouls: q4Flag } : {}),
+          ...(q4FlagQ4 ? { flagrant_fouls_q4: q4FlagQ4 } : {}),
         }
       : undefined;
 
@@ -585,9 +863,16 @@ function sanitizeSnapshotPayload(
     : undefined;
 
   return {
+    timestamp,
+    quarto,
     tempo_restante_segundos: tempoRestanteSeg,
     tempo_restante_min: tempoRestanteMin,
     tempo_decorrido_q4_min: tempoDecorridoQ4Min,
+    ...(delta_seconds !== undefined ? { delta_seconds } : {}),
+    ...(origem_captura ? { origem_captura } : {}),
+    ...(captura_tardia !== undefined ? { captura_tardia } : {}),
+    ...(origem_mercado ? { origem_mercado } : {}),
+    ...(mercado_observado_em !== undefined ? { mercado_observado_em } : {}),
     posse_de_bola,
     placar,
     pontos_por_quarto,
@@ -682,12 +967,12 @@ export function validateSnapshotIntegrity(
   const sc = doc.season_context;
   const hasSeasonContext =
     sc &&
-    sc[home] &&
-    typeof sc[home].ppg === 'number' &&
-    typeof sc[home].points_allowed_per_game === 'number' &&
-    sc[away] &&
-    typeof sc[away].ppg === 'number' &&
-    typeof sc[away].points_allowed_per_game === 'number';
+    sc.team_a &&
+    typeof sc.team_a.ppg === 'number' &&
+    typeof sc.team_a.points_allowed_per_game === 'number' &&
+    sc.team_b &&
+    typeof sc.team_b.ppg === 'number' &&
+    typeof sc.team_b.points_allowed_per_game === 'number';
 
   if (!hasSeasonContext) {
     warnings.push('SEASON_CONTEXT_MISSING_FALLBACK');
@@ -728,9 +1013,10 @@ export function sanitizeAndValidateSnapshot(
     'metadados',
     'linha_total_pregame',
     'spread_pregame',
+    'quantitative_context',
+    'season_context',
     'snapshot_1_inicio_q4',
     'snapshot_2_meio_q4',
-    'season_context',
   ]);
   for (const k of Object.keys(root)) {
     if (!allowedRoot.has(k)) {
@@ -740,12 +1026,19 @@ export function sanitizeAndValidateSnapshot(
 
   const rawMeta = asObj(root.metadados) ?? {};
   const allowedMeta = new Set([
+    'game_id',
     'partida',
-    'data_hora',
+    'home',
+    'away',
     'liga',
     'competicao',
+    'ginasio',
+    'data_hora',
     'duracao_real_quarto',
+    'pace_base_min',
+    'pace_base_min_source',
     'ppg_padrao_liga',
+    'season_baseline_por_equipe',
   ]);
   for (const k of Object.keys(rawMeta)) {
     if (!allowedMeta.has(k)) {
@@ -798,14 +1091,18 @@ export function sanitizeAndValidateSnapshot(
     ? normalizeDataHoraISO(options.startTimeIso)
     : normalizeDataHoraISO(rawMeta.data_hora);
 
-  const metadados: SnapshotMetadados = {
-    partida: `${home} vs ${away}`,
-    data_hora: dataHora,
-    liga,
-    competicao,
-    duracao_real_quarto: duracaoRealQuarto,
-    ppg_padrao_liga: toNum(rawMeta.ppg_padrao_liga) ?? 80,
-  };
+  const ginasio =
+    typeof rawMeta.ginasio === 'string' && rawMeta.ginasio.trim()
+      ? rawMeta.ginasio.trim()
+      : null;
+
+  const rawGameId = rawMeta.game_id;
+  const game_id: string | null =
+    typeof rawGameId === 'number' && Number.isFinite(rawGameId) && rawGameId > 0
+      ? String(rawGameId)
+      : typeof rawGameId === 'string' && rawGameId.trim()
+        ? rawGameId.trim()
+        : null;
 
   const linhaTotalPregame = toNum(root.linha_total_pregame);
   const spreadPregame = toNum(root.spread_pregame);
@@ -839,13 +1136,107 @@ export function sanitizeAndValidateSnapshot(
       options.country
     );
 
+  const derivedSeasonBaseline = season_context
+    ? round2(
+        (season_context.team_a.ppg +
+          season_context.team_a.points_allowed_per_game +
+          season_context.team_b.ppg +
+          season_context.team_b.points_allowed_per_game) /
+          4
+      )
+    : toNum(rawMeta.season_baseline_por_equipe);
+
+  const metadados: SnapshotMetadados = {
+    game_id,
+    partida: `${home} vs ${away}`,
+    home,
+    away,
+    liga,
+    competicao,
+    ginasio,
+    data_hora: dataHora,
+    duracao_real_quarto: duracaoRealQuarto,
+    pace_base_min: duracaoRealQuarto * 4,
+    pace_base_min_source: 'derived_from_duracao_real_quarto',
+    ppg_padrao_liga: toNum(rawMeta.ppg_padrao_liga) ?? 80,
+    season_baseline_por_equipe: derivedSeasonBaseline,
+  };
+
+  // Garante que q4_rebound_physics_auditavel nunca fique true sem rebotes válidos em S1 e S2.
+  if (
+    snapshot_2_meio_q4.estatisticas_boxscore.q4_rebound_physics_auditavel === true
+  ) {
+    const s1Box = snapshot_1_inicio_q4?.estatisticas_boxscore;
+    const s2Box = snapshot_2_meio_q4.estatisticas_boxscore;
+    const hasCompleteReb = (box: SnapshotPayload['estatisticas_boxscore'] | undefined) =>
+      Boolean(
+        box &&
+          typeof box.rebotes[home] === 'number' &&
+          typeof box.rebotes[away] === 'number' &&
+          typeof box.rebotes_ofensivos[home] === 'number' &&
+          typeof box.rebotes_ofensivos[away] === 'number' &&
+          typeof box.rebotes_defensivos[home] === 'number' &&
+          typeof box.rebotes_defensivos[away] === 'number' &&
+          box.rebotes[home] === (box.rebotes_ofensivos[home] as number) + (box.rebotes_defensivos[home] as number) &&
+          box.rebotes[away] === (box.rebotes_ofensivos[away] as number) + (box.rebotes_defensivos[away] as number)
+      );
+    if (!hasCompleteReb(s1Box) || !hasCompleteReb(s2Box)) {
+      snapshot_2_meio_q4.estatisticas_boxscore.q4_rebound_physics_auditavel = false;
+    }
+  }
+
+  const handicapFavoritoPregame =
+    spreadPregame !== null && Number.isFinite(spreadPregame) && spreadPregame !== 0
+      ? `${spreadPregame < 0 ? home : away} -${Math.abs(Math.round(spreadPregame * 100) / 100)}`
+      : null;
+
+  const rawQuant = asObj(root.quantitative_context);
+  const rawMarket = asObj(rawQuant?.market);
+  const isScheduledMarket =
+    rawMarket !== null &&
+    rawMarket.linha_total_live === null &&
+    snapshot_2_meio_q4.placar[home] === null &&
+    snapshot_2_meio_q4.placar[away] === null;
+
+  const quantitative_context: QuantitativeContext = {
+    market: {
+      linha_total_pregame: linhaTotalPregame,
+      spread_pregame: spreadPregame,
+      spread_pregame_team: deriveFavoriteTeam(home, away, spreadPregame),
+      handicap_favorito_pregame: handicapFavoritoPregame,
+      linha_total_live: isScheduledMarket
+        ? null
+        : (snapshot_2_meio_q4.mercado_odds.linha_total_principal ?? null),
+      spread_live: snapshot_2_meio_q4.mercado_odds.spread_live ?? null,
+      spread_live_team: deriveFavoriteTeam(
+        home,
+        away,
+        snapshot_2_meio_q4.mercado_odds.spread_live ?? null
+      ),
+      handicap_favorito: snapshot_2_meio_q4.mercado_odds.handicap_favorito ?? null,
+    },
+    s1_boundary_status: !snapshot_1_inicio_q4
+      ? snapshot_2_meio_q4.quarto !== null && snapshot_2_meio_q4.quarto >= 4
+        ? 'UNAVAILABLE_NO_Q3_STATS'
+        : 'MISSING_PRE_Q4'
+      : snapshot_1_inicio_q4.captura_tardia
+        ? 'RECONSTRUCTED'
+        : 'OK',
+    snapshot_timestamp:
+      snapshot_2_meio_q4.timestamp ??
+      (typeof rawQuant?.snapshot_timestamp === 'string'
+        ? rawQuant.snapshot_timestamp
+        : null),
+  };
+
   const document: SnapshotDocument = {
     metadados,
     linha_total_pregame: linhaTotalPregame,
     spread_pregame: spreadPregame,
+    quantitative_context,
+    season_context,
     ...(snapshot_1_inicio_q4 ? { snapshot_1_inicio_q4 } : {}),
     snapshot_2_meio_q4,
-    season_context,
   };
 
   const report = validateSnapshotIntegrity(document, strippedKeys);

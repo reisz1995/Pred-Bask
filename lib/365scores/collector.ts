@@ -457,8 +457,8 @@ export async function fetchPlayByPlay(
       return null;
     }
     return await fetch365Json<Record<string, unknown>>(feedUrl, {
-      timeoutMs: 4500,
-      maxRetries: 0,
+      timeoutMs: 7000,
+      maxRetries: 1,
     });
   } catch {
     return null;
