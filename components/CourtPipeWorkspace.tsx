@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -279,6 +279,10 @@ export default function CourtPipeWorkspace({
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
   const [isDiscovering, setIsDiscovering] = useState<boolean>(true);
   const [discoverError, setDiscoverError] = useState<string | null>(null);
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState<boolean>(true);
+  const discoverInFlightRef = useRef<boolean>(false);
+  const inspectInFlightRef = useRef<boolean>(false);
+  const fetchedAtRef = useRef<number>(0);
 
   // Filters (Stats-only enabled by default per user preference)
   const [selectedCompetitionId, setSelectedCompetitionId] = useState<
@@ -357,10 +361,15 @@ export default function CourtPipeWorkspace({
   );
 
   const discoverGames = useCallback(
-    async (modeOverride?: SourceMode) => {
+    async (modeOverride?: SourceMode, options?: { silent?: boolean }) => {
+      if (discoverInFlightRef.current) return;
       const mode = modeOverride ?? sourceMode;
-      setIsDiscovering(true);
-      setDiscoverError(null);
+      const silent = Boolean(options?.silent);
+      discoverInFlightRef.current = true;
+      if (!silent) {
+        setIsDiscovering(true);
+        setDiscoverError(null);
+      }
 
       try {
         const params = new URLSearchParams();
@@ -387,15 +396,25 @@ export default function CourtPipeWorkspace({
 
         setCompetitions(data.competitions ?? []);
         setGames(data.games ?? []);
-        setFetchedAt(data.fetchedAt ?? new Date().toISOString());
+        const nextFetchedAt = data.fetchedAt ?? new Date().toISOString();
+        setFetchedAt(nextFetchedAt);
+        fetchedAtRef.current = Date.now();
+        if (silent) {
+          setDiscoverError(null);
+        }
       } catch (err) {
-        setDiscoverError(
-          err instanceof Error
-            ? err.message
-            : 'Erro ao consultar partidas no 365Scores.'
-        );
+        if (!silent) {
+          setDiscoverError(
+            err instanceof Error
+              ? err.message
+              : 'Erro ao consultar partidas no 365Scores.'
+          );
+        }
       } finally {
-        setIsDiscovering(false);
+        discoverInFlightRef.current = false;
+        if (!silent) {
+          setIsDiscovering(false);
+        }
       }
     },
     [sourceMode, startDate, endDate]
@@ -403,6 +422,7 @@ export default function CourtPipeWorkspace({
 
   useEffect(() => {
     let active = true;
+    discoverInFlightRef.current = true;
     fetch('/api/games/discover?mode=current', {
       cache: 'no-store',
       headers: getApiAuthHeaders(),
@@ -421,6 +441,7 @@ export default function CourtPipeWorkspace({
         setCompetitions(data.competitions ?? []);
         setGames(data.games ?? []);
         setFetchedAt(data.fetchedAt ?? new Date().toISOString());
+        fetchedAtRef.current = Date.now();
       })
       .catch((err) => {
         if (!active) return;
@@ -431,6 +452,7 @@ export default function CourtPipeWorkspace({
         );
       })
       .finally(() => {
+        discoverInFlightRef.current = false;
         if (active) setIsDiscovering(false);
       });
     return () => {
@@ -919,6 +941,97 @@ export default function CourtPipeWorkspace({
     }
   };
 
+  const refreshInspectedGameSilent = useCallback(async (gameId: number) => {
+    if (inspectInFlightRef.current) return;
+    inspectInFlightRef.current = true;
+    try {
+      const res = await fetch(`/api/games/${gameId}`, {
+        cache: 'no-store',
+        headers: getApiAuthHeaders(),
+      });
+      const data = (await res.json()) as {
+        normalized?: NormalizedBasketballGame;
+        snapshot?: SnapshotDocument;
+        s1Meta?: SnapshotS1Meta;
+        raw?: unknown;
+      };
+      if (!res.ok || !data.normalized) return;
+      setCollectedMap((prev) => ({
+        ...prev,
+        [gameId]: data.normalized!,
+      }));
+      if (data.snapshot) {
+        setSnapshotMap((prev) => ({
+          ...prev,
+          [gameId]: data.snapshot!,
+        }));
+      }
+      if (data.s1Meta) {
+        setS1MetaMap((prev) => ({
+          ...prev,
+          [gameId]: data.s1Meta!,
+        }));
+      }
+      if (data.raw) {
+        setRawMap((prev) => ({
+          ...prev,
+          [gameId]: data.raw,
+        }));
+      }
+    } catch {
+      // Silencioso no polling em segundo plano
+    } finally {
+      inspectInFlightRef.current = false;
+    }
+  }, []);
+
+  const inspectedGameStatus =
+    inspectedGameId !== null ? collectedMap[inspectedGameId]?.status ?? null : null;
+
+  // Atualização automática a cada 25 segundos (pausada em segundo plano ou durante coleta em lote).
+  useEffect(() => {
+    if (!autoRefreshEnabled || isCollecting) return;
+
+    const AUTO_REFRESH_INTERVAL_MS = 25_000;
+
+    const runSilentTick = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      void discoverGames(undefined, { silent: true });
+      if (
+        activeTab === 'inspector' &&
+        inspectedGameId !== null &&
+        inspectedGameStatus === 'live'
+      ) {
+        void refreshInspectedGameSilent(inspectedGameId);
+      }
+    };
+
+    const timerId = window.setInterval(runSilentTick, AUTO_REFRESH_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - fetchedAtRef.current >= AUTO_REFRESH_INTERVAL_MS) {
+        runSilentTick();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.clearInterval(timerId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [
+    autoRefreshEnabled,
+    isCollecting,
+    activeTab,
+    inspectedGameId,
+    inspectedGameStatus,
+    discoverGames,
+    refreshInspectedGameSilent,
+  ]);
+
   const formatLockClock = (
     slot: 'snapshot_1_inicio_q4' | 'snapshot_2_meio_q4',
     gameClock?: string | null
@@ -1271,8 +1384,28 @@ export default function CourtPipeWorkspace({
             </button>
           </nav>
 
-          {/* Zone 3: 1 primary action */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Auto-refresh toggle + primary action */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAutoRefreshEnabled((prev) => !prev)}
+              aria-pressed={autoRefreshEnabled}
+              title={
+                autoRefreshEnabled
+                  ? 'Atualização automática ativa a cada 25 segundos. Clique para pausar.'
+                  : 'Atualização automática pausada. Clique para ativar.'
+              }
+              className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                autoRefreshEnabled
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Radio
+                className={`w-3.5 h-3.5 ${autoRefreshEnabled ? 'animate-pulse' : ''}`}
+              />
+              {autoRefreshEnabled ? 'Auto 25s' : 'Auto pausado'}
+            </button>
             <button
               type="button"
               onClick={() => discoverGames()}
@@ -1501,7 +1634,7 @@ export default function CourtPipeWorkspace({
                   </div>
                   <div className="mt-1 text-xs text-slate-400">
                     {fetchedAt
-                      ? `Atualizado às ${formatTimeBR(fetchedAt)}`
+                      ? `Atualizado às ${formatTimeBR(fetchedAt)}${autoRefreshEnabled ? ' · auto 25s' : ''}`
                       : 'Aguardando consulta'}
                   </div>
                 </div>
